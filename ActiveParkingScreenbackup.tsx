@@ -1,0 +1,3506 @@
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  Text,
+  TouchableOpacity,
+  View,
+  Animated,
+  ActivityIndicator,
+  Alert,
+  Image,
+  Modal,
+  Dimensions,
+  ScrollView
+} from 'react-native';
+import { SvgXml } from 'react-native-svg';
+import QRCode from 'react-native-qrcode-svg';
+import { Ionicons } from '@expo/vector-icons';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useFocusEffect } from '@react-navigation/native';
+import { PinchGestureHandler, PanGestureHandler, State } from 'react-native-gesture-handler';
+import SharedHeader from '../../components/SharedHeader';
+import InteractiveParkingLayout from '../../components/InteractiveParkingLayout';
+import { getActiveParkingScreenStyles } from '../styles/activeParkingScreenStyles';
+import { useThemeColors, useTheme } from '../../contexts/ThemeContext';
+import { useAuth } from '../../contexts/AuthContext';
+import { useLoading } from '../../contexts/LoadingContext';
+import ApiService from '../../services/api';
+import { useScreenDimensions, getAdaptiveSize, getAdaptiveFontSize, getAdaptivePadding, getAdaptiveSpacing } from '../../hooks/use-screen-dimensions';
+
+const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
+
+// Enhanced responsive calculations
+const isSmallScreen = screenWidth < 375;
+const isMediumScreen = screenWidth >= 375 && screenWidth < 414;
+const isLargeScreen = screenWidth >= 414 && screenWidth < 768;
+const isTablet = screenWidth >= 768 && screenWidth < 1024;
+const isLargeTablet = screenWidth >= 1024;
+
+const getResponsiveFontSize = (baseSize: number): number => {
+  if (isSmallScreen) return baseSize * 0.85;
+  if (isMediumScreen) return baseSize * 0.95;
+  if (isLargeScreen) return baseSize;
+  if (isTablet) return baseSize * 1.1;
+  if (isLargeTablet) return baseSize * 1.2;
+  return baseSize;
+};
+
+const getResponsiveSize = (baseSize: number): number => {
+  if (isSmallScreen) return baseSize * 0.8;
+  if (isMediumScreen) return baseSize * 0.9;
+  if (isLargeScreen) return baseSize;
+  if (isTablet) return baseSize * 1.05;
+  if (isLargeTablet) return baseSize * 1.1;
+  return baseSize;
+};
+
+const getResponsivePadding = (basePadding: number): number => {
+  if (isSmallScreen) return basePadding * 0.8;
+  if (isMediumScreen) return basePadding * 0.9;
+  if (isLargeScreen) return basePadding;
+  if (isTablet) return basePadding * 1.1;
+  if (isLargeTablet) return basePadding * 1.2;
+  return basePadding;
+};
+
+const getResponsiveMargin = (baseMargin: number): number => {
+  if (isSmallScreen) return baseMargin * 0.8;
+  if (isMediumScreen) return baseMargin * 0.9;
+  if (isLargeScreen) return baseMargin;
+  if (isTablet) return baseMargin * 1.1;
+  if (isLargeTablet) return baseMargin * 1.2;
+  return baseMargin;
+};
+
+// Helper function to format decimal hours to HH.MM format (e.g., 83.5 -> "83.30")
+const formatHoursToHHMM = (decimalHours: number): string => {
+  if (!decimalHours || decimalHours === 0) return '0.00';
+  const hours = Math.floor(decimalHours);
+  const minutes = Math.round((decimalHours - hours) * 60);
+  return `${hours}.${minutes.toString().padStart(2, '0')}`;
+};
+
+const ActiveParkingScreen: React.FC = () => {
+  const router = useRouter();
+  const params = useLocalSearchParams();
+  const colors = useThemeColors();
+  const { isDarkMode } = useTheme();
+  const { isAuthenticated } = useAuth();
+  const { hideLoading } = useLoading(); // Add this to force hide loading
+  const activeParkingScreenStyles = getActiveParkingScreenStyles(colors);
+  const screenDimensions = useScreenDimensions();
+  const [activeTab, setActiveTab] = useState('ticket');
+  
+  // Booking data state
+  const [bookingData, setBookingData] = useState<any>(null);
+  const [isBookingLoading, setIsBookingLoading] = useState(true); // Add loading state for booking data
+  const [bookingError, setBookingError] = useState<string | null>(null);
+  
+  // SVG Layout state
+  const [svgContent, setSvgContent] = useState<string>('');
+  const [isLoadingSvg, setIsLoadingSvg] = useState(false);
+  const [layoutId, setLayoutId] = useState<number | null>(null);
+  // Responsive SVG dimensions calculation - memoized to prevent infinite re-renders
+  const svgDimensions = useMemo(() => {
+    let svgWidth: number;
+    let svgHeight: number;
+    
+    const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
+    
+    // Screen size breakpoints
+    const isSmallScreen = screenWidth < 375;
+    const isMediumScreen = screenWidth >= 375 && screenWidth < 414;
+    const isLargeScreen = screenWidth >= 414 && screenWidth < 768;
+    const isTablet = screenWidth >= 768 && screenWidth < 1024;
+    const isLargeTablet = screenWidth >= 1024;
+    
+    // MAKE SVG MUCH LARGER - fixed large dimensions for maximum visibility
+    if (isSmallScreen) {
+      svgWidth = 1200; // Much larger for small phones
+      svgHeight = 600;  // Much larger for small phones
+    } else if (isMediumScreen) {
+      svgWidth = 1400; // Much larger for medium phones
+      svgHeight = 700;  // Much larger for medium phones
+    } else if (isLargeScreen) {
+      svgWidth = 1600; // Much larger for large phones
+      svgHeight = 800;  // Much larger for large phones
+    } else if (isTablet) {
+      svgWidth = 2000; // Much larger for tablets
+      svgHeight = 1000; // Much larger for tablets
+    } else if (isLargeTablet) {
+      svgWidth = 2400; // Much larger for large tablets
+      svgHeight = 1200; // Much larger for large tablets
+    } else {
+      svgWidth = 1600; // Much larger default size
+      svgHeight = 800;  // Much larger default size
+    }
+    
+    console.log('🎯 SVG MUCH LARGER DIMENSIONS:', { 
+      svgWidth, 
+      svgHeight, 
+      deviceType: isLargeTablet ? 'Large Tablet' : isTablet ? 'Tablet' : isLargeScreen ? 'Large Phone' : isMediumScreen ? 'Medium Phone' : 'Small Phone',
+      sizeCategory: isLargeTablet ? '2400×1200' : isTablet ? '2000×1000' : isLargeScreen ? '1600×800' : isMediumScreen ? '1400×700' : '1200×600',
+      screenWidth,
+      screenHeight
+    });
+    
+    return { width: svgWidth, height: svgHeight };
+  }, [screenDimensions.width, screenDimensions.height]); // Recalculate when screen dimensions change
+  
+  // Clickable spots from SVG
+  const [clickableSpots, setClickableSpots] = useState<Array<{
+    id: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    spotNumber?: string;
+    spotId?: string;
+  }>>([]);
+  
+  // Capacity sections data from database
+  const [capacitySections, setCapacitySections] = useState<Array<{
+    sectionId: number;
+    sectionName: string;
+    vehicleType: string;
+    totalCapacity: number;
+    availableCapacity: number;
+    activeReservations: number;
+    utilizationRate: string;
+  }>>([]);
+  const [selectedSpot, setSelectedSpot] = useState<any>(null);
+  const [showSpotModal, setShowSpotModal] = useState(false);
+  
+  // Spot statuses from backend (matched by spot_number)
+  const [spotStatuses, setSpotStatuses] = useState<Map<string, {
+    id: number;
+    spot_number: string;
+    status: string;
+    spot_type: string;
+    section_name: string;
+    is_user_booked?: boolean | number; // Indicates if current user has booked this spot
+  }>>(new Map());
+  
+  // Zoom state for SVG - using regular state for simplicity
+  const [scale, setScale] = React.useState(1.0); // No zoom - show whole map
+  const savedScaleRef = React.useRef(1.0); // Refs for ScrollView and SVG
+  const scrollViewRef = useRef<ScrollView>(null);
+  const verticalScrollViewRef = useRef<ScrollView>(null); // Add ref for inner vertical ScrollView
+  
+  // Display state
+  const [qrScanned, setQrScanned] = useState(false);
+  const [parkingEndTime, setParkingEndTime] = useState<number | null>(null);
+  const [showTestModal, setShowTestModal] = useState(false);
+  const [showParkingEndModal, setShowParkingEndModal] = useState(false);
+  const [parkingEndDetails, setParkingEndDetails] = useState<any>(null);
+  const [isTimerRunning, setIsTimerRunning] = useState(false); // Start as false, will start when attendant scans
+  const [elapsedTime, setElapsedTime] = useState(0); // Track elapsed time in seconds
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const progressAnim = useRef(new Animated.Value(0)).current;
+  
+  // Real parking start time from booking data
+  const parkingStartTime = useRef<number | null>(null);
+  const totalParkingTime = 60 * 60; // 1 hour total parking time in seconds
+
+  // Format duration helper
+  const formatDuration = (minutes: number) => {
+    const hours = Math.floor(minutes / 60);
+    const mins = minutes % 60;
+    if (hours > 0) {
+      return `${hours}h ${mins}m`;
+    }
+    return `${mins}m`;
+  };
+
+  // Handle parking end modal close
+  const handleParkingEndModalClose = () => {
+    setShowParkingEndModal(false);
+    setParkingEndDetails(null);
+    // Clear all parking data
+    setBookingData(null);
+    setElapsedTime(0);
+    setParkingEndTime(null);
+    setQrScanned(false);
+    parkingStartTime.current = null;
+    // Navigate back to home
+    router.replace('/screens/HomeScreen');
+  };
+
+
+  // Parse SVG to extract clickable elements
+  const parseSvgForClickableElements = (svgString: string) => {
+    const spots: Array<{
+      id: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      spotNumber?: string;
+      spotId?: string;
+      localSlot?: string;
+      section?: string;
+    }> = [];
+    
+    try {
+      // Extract viewBox to calculate relative positions
+      const viewBoxMatch = svgString.match(/viewBox=["']([^"']+)["']/);
+      let viewBox = { x: 0, y: 0, width: 276, height: 322 }; // Default
+      if (viewBoxMatch) {
+        const parts = viewBoxMatch[1].trim().split(/[\s,]+/).filter(p => p).map(Number);
+        if (parts.length >= 4) {
+          viewBox = { x: parts[0], y: parts[1], width: parts[2], height: parts[3] };
+        }
+      }
+      
+      // Also try to get width/height attributes
+      const widthMatch = svgString.match(/width=["']([^"']+)["']/);
+      const heightMatch = svgString.match(/height=["']([^"']+)["']/);
+      if (widthMatch && heightMatch) {
+        const w = parseFloat(widthMatch[1]);
+        const h = parseFloat(heightMatch[1]);
+        if (!isNaN(w) && !isNaN(h) && w > 0 && h > 0) {
+          viewBox.width = w;
+          viewBox.height = h;
+        }
+      }
+      
+      // Find all elements with IDs OR data attributes (for FU Main layout)
+      const idRegex = /<(\w+)[^>]*\sid=["']([^"']+)["'][^>]*>/g;
+      const dataRegex = /<(\w+)[^>]*\sdata-type=["']parking-slot["'][^>]*>/g;
+      
+      // Process elements with ID attributes
+      let match;
+      while ((match = idRegex.exec(svgString)) !== null) {
+        const elementType = match[1];
+        const id = match[2];
+        const fullElement = match[0];
+        const matchIndex = match.index;
+        
+        // DEBUG: Log every element found with ID
+        console.log(`🔍 DEBUG: Found element with ID: ${id} (type: ${elementType})`);
+        console.log(`🔍 DEBUG: Full element snippet: ${fullElement.substring(0, 200)}...`);
+        
+        // SPECIAL DEBUG: Pay extra attention to anything with "4" in the ID
+        if (id.toLowerCase().includes('4') || id.toLowerCase().includes('spot') || id.toLowerCase().includes('parking')) {
+          console.log(`🚨 SPOT 4 DEBUG: Found potential spot 4 element: ${id}`);
+          console.log(`🚨 SPOT 4 DEBUG: Element type: ${elementType}`);
+          console.log(`🚨 SPOT 4 DEBUG: Full element: ${fullElement}`);
+          console.log(`🚨 SPOT 4 DEBUG: Match index: ${matchIndex}`);
+        }
+        
+        // Skip elements with "element" in their ID - these are not parking spots
+        const idLower = id.toLowerCase();
+        if (idLower.includes('element') || idLower.includes('road') || idLower.includes('path') || idLower.includes('line') || idLower.includes('arrow')) {
+          console.log(`🚫 Skipping non-parking element: ${id}`);
+          continue;
+        }
+        
+        // Only process elements that are likely parking spots
+        // Check if the element has parking-related attributes or is within a parking context
+        const hasParkingAttributes = fullElement.includes('data-slot') || 
+                                     fullElement.includes('data-section') ||
+                                     fullElement.includes('data-parking') ||
+                                     idLower.includes('spot') ||
+                                     idLower.includes('parking') ||
+                                     idLower.includes('slot');
+        
+        if (!hasParkingAttributes) {
+          console.log(`🚫 Skipping element without parking attributes: ${id} (type: ${elementType})`);
+          continue;
+        }
+        
+        // Additional check: skip if element type suggests it's not a parking spot
+        if (elementType === 'polygon' || elementType === 'line' || elementType === 'path') {
+          console.log(`🚫 Skipping ${elementType} element (not a parking spot): ${id}`);
+          continue;
+        }
+        
+        // CRITICAL: Only process if this is a legitimate parking spot
+        // This prevents creating touchables for non-existent spots
+        const isLegitimateParkingSpot = 
+          id.includes('FPA-') || // FU Main format
+          id.includes('S-') ||   // Spot format
+          id.includes('spot') || // Spot keyword
+          id.includes('parking') || // Parking keyword
+          id.includes('section-') || // Capacity sections (V, X, VB)
+          (id.match(/\d+/) && parseInt(id.match(/\d+/)![1]) > 0 && parseInt(id.match(/\d+/)![1]) <= 50); // Valid numbers
+        
+        if (!isLegitimateParkingSpot) {
+          console.log(`🚫 Skipping non-legitimate parking spot: ${id}`);
+          continue;
+        }
+        
+        // Check if this element is inside a road group (handle nested groups)
+        const beforeMatch = svgString.substring(0, matchIndex);
+        let isInRoadGroup = false;
+        let accumulatedTransform: { x: number; y: number } = { x: 0, y: 0 };
+        
+        // Find all parent groups and check for road groups, also accumulate transforms
+        let searchPos = matchIndex;
+        const parentGroups: Array<{ tag: string; index: number }> = [];
+        
+        while (searchPos >= 0) {
+          const lastGroupOpen = beforeMatch.lastIndexOf('<g', searchPos);
+          const lastGroupClose = beforeMatch.lastIndexOf('</g>', searchPos);
+          
+          if (lastGroupOpen > lastGroupClose && lastGroupOpen >= 0) {
+            const groupTagStart = lastGroupOpen;
+            const groupTagEnd = beforeMatch.indexOf('>', groupTagStart) + 1;
+            if (groupTagEnd > groupTagStart) {
+              const groupTag = beforeMatch.substring(groupTagStart, groupTagEnd);
+              parentGroups.push({ tag: groupTag, index: groupTagStart });
+              
+              // Check if this group is a road group
+              const groupIdMatch = groupTag.match(/id=["']([^"']+)["']/i);
+              const groupClassMatch = groupTag.match(/class=["']([^"']+)["']/i);
+              
+              if (groupIdMatch && groupIdMatch[1].toLowerCase().includes('road')) {
+                isInRoadGroup = true;
+                break;
+              }
+              if (groupClassMatch && groupClassMatch[1].toLowerCase().includes('road')) {
+                isInRoadGroup = true;
+                break;
+              }
+              
+              // Accumulate transform from parent groups (for nested floors/sections)
+              const transformMatch = groupTag.match(/transform=["']translate\(([^)]+)\)["']/);
+              if (transformMatch) {
+                const coords = transformMatch[1].split(/[,\s]+/).map(parseFloat);
+                accumulatedTransform.x += coords[0] || 0;
+                accumulatedTransform.y += coords[1] || 0;
+              }
+              
+              searchPos = lastGroupOpen - 1;
+            } else {
+              break;
+            }
+          } else {
+            break;
+          }
+        }
+        
+        // Skip road elements - check if ID or class contains "road" (case-insensitive)
+        const classMatch = fullElement.match(/class=["']([^"']+)["']/i);
+        const classLower = classMatch ? classMatch[1].toLowerCase() : '';
+        
+        if (idLower.includes('road') || classLower.includes('road') || isInRoadGroup) {
+          console.log(`🚫 Skipping road element: ${id}${isInRoadGroup ? ' (in road group)' : ''}`);
+          continue;
+        }
+        
+        // Extract coordinates based on element type
+        let x = 0, y = 0, width = 0, height = 0;
+        
+        if (elementType === 'rect') {
+          const xMatch = fullElement.match(/x=["']([^"']+)["']/);
+          const yMatch = fullElement.match(/y=["']([^"']+)["']/);
+          const widthMatch = fullElement.match(/width=["']([^"']+)["']/);
+          const heightMatch = fullElement.match(/height=["']([^"']+)["']/);
+          
+          x = xMatch ? parseFloat(xMatch[1]) : 0;
+          y = yMatch ? parseFloat(yMatch[1]) : 0;
+          width = widthMatch ? parseFloat(widthMatch[1]) : 40;
+          height = heightMatch ? parseFloat(heightMatch[1]) : 20;
+        } else if (elementType === 'circle') {
+          const cxMatch = fullElement.match(/cx=["']([^"']+)["']/);
+          const cyMatch = fullElement.match(/cy=["']([^"']+)["']/);
+          const rMatch = fullElement.match(/r=["']([^"']+)["']/);
+          
+          const cx = cxMatch ? parseFloat(cxMatch[1]) : 0;
+          const cy = cyMatch ? parseFloat(cyMatch[1]) : 0;
+          const r = rMatch ? parseFloat(rMatch[1]) : 10;
+          
+          x = cx - r;
+          y = cy - r;
+          width = r * 2;
+          height = r * 2;
+        } else if (elementType === 'g') {
+          // For groups, find the complete group element and its children
+          // Find the matching closing </g> tag
+          let depth = 1;
+          let pos = matchIndex + fullElement.length;
+          let groupEnd = -1;
+          
+          while (pos < svgString.length && depth > 0) {
+            const nextOpen = svgString.indexOf('<g', pos);
+            const nextClose = svgString.indexOf('</g>', pos);
+            
+            if (nextClose === -1) break;
+            
+            if (nextOpen !== -1 && nextOpen < nextClose) {
+              depth++;
+              pos = nextOpen + 2;
+            } else {
+              depth--;
+              if (depth === 0) {
+                groupEnd = nextClose + 4;
+                break;
+              }
+              pos = nextClose + 4;
+            }
+          }
+          
+          if (groupEnd === -1) {
+            // Couldn't find closing tag, skip
+            continue;
+          }
+          
+          const groupContent = svgString.substring(matchIndex, groupEnd);
+          
+          // Check for transform on the group and combine with accumulated parent transforms
+          const transformMatch = fullElement.match(/transform=["']translate\(([^)]+)\)["']/);
+          let tx = accumulatedTransform.x;
+          let ty = accumulatedTransform.y;
+          if (transformMatch) {
+            const coords = transformMatch[1].split(/[,\s]+/).map(parseFloat);
+            tx += coords[0] || 0;
+            ty += coords[1] || 0;
+          }
+          
+          // Look for rect elements inside the group - find the largest one (likely the main parking spot)
+          // Also handle nested groups within this group (for sections/floors)
+          type RectInfo = { x: number; y: number; width: number; height: number; area: number };
+          let largestRect: RectInfo | null = null;
+          
+          // Extract inner content of the group (without the opening/closing tags) for processing
+          const groupTagEndPos = matchIndex + fullElement.length;
+          const innerGroupContent = svgString.substring(groupTagEndPos, groupEnd - 4);
+          
+          // Function to recursively find rects in nested groups
+          // Add depth limit to prevent infinite recursion
+          const findRectsInContent = (content: string, parentTx: number, parentTy: number, depth: number = 0): void => {
+            // Safety: prevent infinite recursion (max depth of 10 levels)
+            if (depth > 10) {
+              console.warn('⚠️ Maximum recursion depth reached in findRectsInContent');
+              return;
+            }
+            
+            // Safety: prevent processing empty or too large content
+            if (!content || content.length > 100000) {
+              return;
+            }
+            
+            // Find all rects in content (including nested ones - we'll filter by group depth later if needed)
+            const rectRegex = /<rect[^>]*>/g;
+            const rectMatches: RegExpExecArray[] = [];
+            let rectMatch;
+            
+            // Collect all rect matches first
+            rectRegex.lastIndex = 0; // Reset regex
+            while ((rectMatch = rectRegex.exec(content)) !== null) {
+              rectMatches.push(rectMatch);
+            }
+            
+            // Process found rects
+            for (const match of rectMatches) {
+              const rectElement = match[0];
+              const rxMatch = rectElement.match(/x=["']([^"']+)["']/);
+              const ryMatch = rectElement.match(/y=["']([^"']+)["']/);
+              const rWidthMatch = rectElement.match(/width=["']([^"']+)["']/);
+              const rHeightMatch = rectElement.match(/height=["']([^"']+)["']/);
+              
+              if (rxMatch && ryMatch && rWidthMatch && rHeightMatch) {
+                const rx = parseFloat(rxMatch[1]);
+                const ry = parseFloat(ryMatch[1]);
+                const rw = parseFloat(rWidthMatch[1]);
+                const rh = parseFloat(rHeightMatch[1]);
+                
+                if (!isNaN(rx) && !isNaN(ry) && !isNaN(rw) && !isNaN(rh) && rw > 0 && rh > 0) {
+                  const area = rw * rh;
+                  // Keep the largest rect (this represents the main parking spot area)
+                  if (!largestRect || area > largestRect.area) {
+                    largestRect = {
+                      x: rx + parentTx,
+                      y: ry + parentTy,
+                      width: rw,
+                      height: rh,
+                      area: area
+                    };
+                  }
+                }
+              }
+            }
+            
+            // Also check nested groups (for floors/sections) - but limit recursion
+            // Use indexOf instead of regex to avoid regex state issues
+            const processedGroups = new Set<number>(); // Track processed group start positions
+            let groupCount = 0;
+            const maxGroups = 50; // Limit number of groups to process
+            let searchStart = 0;
+            
+            while (groupCount < maxGroups && searchStart < content.length) {
+              const groupOpenPos = content.indexOf('<g', searchStart);
+              if (groupOpenPos === -1) break;
+              
+              // Skip if we've already processed this group
+              if (processedGroups.has(groupOpenPos)) {
+                searchStart = groupOpenPos + 2;
+                continue;
+              }
+              processedGroups.add(groupOpenPos);
+              
+              const groupTagEnd = content.indexOf('>', groupOpenPos);
+              if (groupTagEnd === -1) {
+                searchStart = groupOpenPos + 2;
+                continue;
+              }
+              
+              const nestedGroupTag = content.substring(groupOpenPos, groupTagEnd + 1);
+              
+              // Find matching closing tag
+              let nestedDepth = 1;
+              let nestedPos = groupTagEnd;
+              let nestedGroupEnd = -1;
+              
+              while (nestedPos < content.length && nestedDepth > 0) {
+                const nextOpen = content.indexOf('<g', nestedPos);
+                const nextClose = content.indexOf('</g>', nestedPos);
+                
+                if (nextClose === -1) break;
+                
+                if (nextOpen !== -1 && nextOpen < nextClose) {
+                  nestedDepth++;
+                  nestedPos = nextOpen + 2;
+                } else {
+                  nestedDepth--;
+                  if (nestedDepth === 0) {
+                    nestedGroupEnd = nextClose + 4;
+                    break;
+                  }
+                  nestedPos = nextClose + 4;
+                }
+              }
+              
+              if (nestedGroupEnd > groupOpenPos && nestedGroupEnd <= content.length) {
+                // Extract inner content (without the group tags) to prevent re-processing
+                const innerContent = content.substring(groupTagEnd + 1, nestedGroupEnd - 4);
+                
+                // Only process if inner content is not empty
+                if (innerContent && innerContent.trim().length > 0) {
+                  const nestedTransformMatch = nestedGroupTag.match(/transform=["']translate\(([^)]+)\)["']/);
+                  let nestedTx = parentTx;
+                  let nestedTy = parentTy;
+                  
+                  if (nestedTransformMatch) {
+                    const nestedCoords = nestedTransformMatch[1].split(/[,\s]+/).map(parseFloat);
+                    nestedTx += nestedCoords[0] || 0;
+                    nestedTy += nestedCoords[1] || 0;
+                  }
+                  
+                  // Recursively search nested groups with increased depth
+                  findRectsInContent(innerContent, nestedTx, nestedTy, depth + 1);
+                  groupCount++;
+                }
+                
+                // Move search position past this group to avoid re-processing
+                searchStart = nestedGroupEnd;
+              } else {
+                // If we couldn't find the closing tag, skip this group
+                searchStart = groupTagEnd + 1;
+              }
+            }
+          };
+          
+          // Process the inner content of the group (without the group tags themselves)
+          findRectsInContent(innerGroupContent, tx, ty, 0);
+          
+          // Also look for path elements in the group and calculate bounding box (including nested)
+          const pathRegex = /<path[^>]*d=["']([^"']+)["'][^>]*>/g;
+          let pathMatch;
+          let pathMinX = Infinity, pathMinY = Infinity, pathMaxX = -Infinity, pathMaxY = -Infinity;
+          let foundPath = false;
+          
+          // Reset regex lastIndex
+          pathRegex.lastIndex = 0;
+          while ((pathMatch = pathRegex.exec(innerGroupContent)) !== null) {
+            const pathData = pathMatch[1];
+            // Parse path data to get bounding box (simplified - handles M, L, H, V commands)
+            const coords: number[] = [];
+            const numbers = pathData.match(/[-+]?[0-9]*\.?[0-9]+/g);
+            if (numbers) {
+              numbers.forEach(num => {
+                const val = parseFloat(num);
+                if (!isNaN(val)) coords.push(val);
+              });
+              
+              // Get min/max from coordinates
+              if (coords.length >= 2) {
+                for (let i = 0; i < coords.length; i += 2) {
+                  if (i + 1 < coords.length) {
+                    const px = coords[i] + tx;
+                    const py = coords[i + 1] + ty;
+                    pathMinX = Math.min(pathMinX, px);
+                    pathMinY = Math.min(pathMinY, py);
+                    pathMaxX = Math.max(pathMaxX, px);
+                    pathMaxY = Math.max(pathMaxY, py);
+                    foundPath = true;
+                  }
+                }
+              }
+            }
+          }
+          
+          // Use the largest rect if found, otherwise use path bounds, otherwise fallback
+          if (largestRect) {
+            x = (largestRect as RectInfo).x;
+            y = (largestRect as RectInfo).y;
+            width = (largestRect as RectInfo).width;
+            height = (largestRect as RectInfo).height;
+          } else if (foundPath) {
+            x = pathMinX;
+            y = pathMinY;
+            width = pathMaxX - pathMinX;
+            height = pathMaxY - pathMinY;
+          } else {
+            // Fallback: try transform only with estimated size based on viewBox
+            if (transformMatch) {
+              x = tx;
+              y = ty;
+              // Use reasonable default size - adjust based on typical parking spot sizes
+              width = viewBox.width / 5; // About 1/5 of viewBox width
+              height = viewBox.height / 10; // About 1/10 of viewBox height
+            } else {
+              continue; // Skip if no transform and no rects/paths found
+            }
+          }
+        }
+        
+        // Extract spot number from ID (handle various formats)
+        // Formats: "F1-A-1", "A-1", "spot-1", "parking-1", "section-a-spot-1", etc.
+        let spotNumber = id;
+        
+        // Try different patterns
+        // Pattern 1: F{floor}-{section}-{number} or {section}-{number}
+        const sectionSpotMatch = id.match(/(?:F\d+-)?([A-Z]+)-(\d+)/i);
+        if (sectionSpotMatch) {
+          spotNumber = sectionSpotMatch[2]; // Use just the number part
+        } else {
+          // Pattern 2: spot-{number} or parking-{number}
+          const spotMatch = id.match(/(?:spot|parking)[-_]?(\d+)/i);
+          if (spotMatch) {
+            spotNumber = spotMatch[1];
+          } else {
+            // Pattern 3: Any number in the ID
+            const numMatch = id.match(/(\d+)/);
+            if (numMatch) {
+              spotNumber = numMatch[1];
+            }
+          }
+        }
+        
+        // Only add if we have valid coordinates and reasonable size for parking spots
+        if (width > 0 && height > 0 && !isNaN(width) && !isNaN(height) && 
+            width >= 20 && height >= 20) { // Minimum size for parking spots
+          
+          // FINAL VALIDATION: Ensure this looks like a real parking spot
+          const aspectRatio = width / height;
+          const isReasonableShape = 
+            (width >= 40 && width <= 80 && height >= 40 && height <= 80) || // Standard parking spot
+            (width >= 20 && width <= 100 && height >= 20 && height <= 100); // Flexible range
+          
+          if (!isReasonableShape) {
+            console.log(`🚫 Skipping element with unreasonable parking spot dimensions: ${id} (${width}x${height})`);
+            continue;
+          }
+          
+          // SPOT 4 DEBUG: Log when any spot is being added
+          console.log(`✅ DEBUG: Adding parking spot: ${id} at (${x}, ${y}) size ${width}x${height} type: ${elementType}`);
+          console.log(`✅ DEBUG: Spot details:`, {
+            id,
+            spotNumber,
+            x,
+            y,
+            width,
+            height,
+            elementType,
+            aspectRatio,
+            isReasonableShape
+          });
+          
+          // SPECIAL DEBUG: Extra logging for spot 4
+          if (id.toLowerCase().includes('4') || spotNumber === '4') {
+            console.log(`🚨 SPOT 4 DEBUG: ABOUT TO ADD SPOT 4!`);
+            console.log(`🚨 SPOT 4 DEBUG: Final spot 4 details:`, {
+              id,
+              spotNumber,
+              x,
+              y,
+              width,
+              height,
+              elementType,
+              fullElement: fullElement.substring(0, 300)
+            });
+          }
+          
+          spots.push({
+            id,
+            x,
+            y,
+            width,
+            height,
+            spotNumber,
+            spotId: id,
+          });
+          
+          if (id.toLowerCase().includes('4') || spotNumber === '4') {
+            console.log(`🚨 SPOT 4 DEBUG: SPOT 4 HAS BEEN ADDED TO ARRAY!`);
+          }
+        } else {
+          console.log(`🚫 Skipping element too small for parking spot: ${id} (${width}x${height}) type: ${elementType}`);
+        }
+      }
+      
+      // Process FU Main layout elements with data-type="parking-slot"
+      console.log('🔍 Processing FU Main parking slots with data attributes...');
+      let dataMatch;
+      while ((dataMatch = dataRegex.exec(svgString)) !== null) {
+        const elementType = dataMatch[1];
+        const fullElement = dataMatch[0];
+        const matchIndex = dataMatch.index;
+        
+        // Extract data attributes from the element
+        const dataSlotMatch = fullElement.match(/data-slot=["']([^"']+)["']/);
+        const dataSlotIdMatch = fullElement.match(/data-slot-id=["']([^"']+)["']/);
+        const dataSectionMatch = fullElement.match(/data-section=["']([^"']+)["']/);
+        const dataLocalSlotMatch = fullElement.match(/data-local-slot=["']([^"']+)["']/);
+        
+        if (dataSlotMatch && dataSlotIdMatch) {
+          const slotNumber = dataSlotMatch[1];
+          const slotId = dataSlotIdMatch[1];
+          const section = dataSectionMatch ? dataSectionMatch[1] : 'Unknown';
+          const localSlot = dataLocalSlotMatch ? dataLocalSlotMatch[1] : null;
+          
+          // Apply the same filtering as regular ID processing
+          const idLower = slotId.toLowerCase();
+          if (idLower.includes('element') || idLower.includes('road') || idLower.includes('path') || idLower.includes('line') || idLower.includes('arrow')) {
+            console.log(`🚫 Skipping FU Main element with non-parking ID: ${slotId}`);
+            continue;
+          }
+          
+          // Additional check: skip if element type suggests it's not a parking spot
+          if (elementType === 'polygon' || elementType === 'line' || elementType === 'path') {
+            console.log(`🚫 Skipping FU Main ${elementType} element (not a parking spot): ${slotId}`);
+            continue;
+          }
+          
+          // CRITICAL: Only process if this is a legitimate parking spot with proper attributes
+          // This prevents creating touchables for non-existent spots
+          const isLegitimateParkingSpot = 
+            slotId.includes('FPA-') || // FU Main format
+            slotId.includes('S-') ||   // Spot format
+            slotId.includes('section-') || // Capacity sections
+            section.includes('S') ||   // Section S
+            (localSlot && parseInt(localSlot) > 0 && parseInt(localSlot) <= 50); // Valid slot numbers
+          
+          if (!isLegitimateParkingSpot) {
+            console.log(`🚫 Skipping non-legitimate parking spot: ${slotId} (section: ${section}, local: ${localSlot})`);
+            continue;
+          }
+          
+          console.log(`🎯 Found FU Main parking slot: ${slotId} (${section}-${slotNumber}) local: ${localSlot}`);
+          
+          // Extract transform attribute for positioning
+          const transformMatch = fullElement.match(/transform=["']translate\(([^)]+)\)["']/);
+          let x = 0, y = 0;
+          
+          if (transformMatch) {
+            const coords = transformMatch[1].split(/[,\s]+/).map(parseFloat);
+            x = coords[0] || 0;
+            y = coords[1] || 0;
+          }
+          
+          // Look for rect elements within this group for dimensions
+          const rectRegex = /<rect[^>]*x=["']([^"']+)["'][^>]*y=["']([^"']+)["'][^>]*width=["']([^"']+)["'][^>]*height=["']([^"']+)["'][^>]*>/g;
+          let rectMatch;
+          let width = 50; // Default size for FU Main spots
+          let height = 50;
+          
+          // Find the next closing tag to limit search scope
+          const searchEnd = svgString.indexOf('</g>', matchIndex);
+          const searchScope = searchEnd > -1 ? svgString.substring(matchIndex, searchEnd) : svgString.substring(matchIndex);
+          
+          while ((rectMatch = rectRegex.exec(searchScope)) !== null) {
+            const rectWidth = parseFloat(rectMatch[3]);
+            const rectHeight = parseFloat(rectMatch[4]);
+            
+            if (!isNaN(rectWidth) && !isNaN(rectHeight) && rectWidth > 0 && rectHeight > 0) {
+              width = rectWidth;
+              height = rectHeight;
+              break; // Use the first valid rect found
+            }
+          }
+          
+          // Add the FU Main parking spot with all attributes
+          // Additional coordinate validation to ensure it's not in a road area
+          const isInRoadArea = (x < 50 || y < 50 || x > 1200 || y > 300); // Road-like boundaries
+          
+          if (isInRoadArea) {
+            console.log(`🚫 Skipping FU Main spot in road area: ${slotId} at (${x}, ${y})`);
+            continue;
+          }
+          
+          // FINAL VALIDATION: Ensure this looks like a real parking spot
+          const isReasonableShape = 
+            (width >= 40 && width <= 80 && height >= 40 && height <= 80) || // Standard parking spot
+            (width >= 20 && width <= 100 && height >= 20 && height <= 100); // Flexible range
+          
+          if (!isReasonableShape) {
+            console.log(`🚫 Skipping FU Main element with unreasonable dimensions: ${slotId} (${width}x${height})`);
+            continue;
+          }
+          
+          spots.push({
+            id: slotId,
+            x: x,
+            y: y,
+            width: width,
+            height: height,
+            spotNumber: slotNumber,
+            spotId: slotId,
+            localSlot: localSlot || undefined, // Handle null value
+            section: section || undefined, // Handle null value
+          });
+          
+          console.log(`✅ Added FU Main spot: ${slotId} at (${x}, ${y}) size ${width}x${height} local: ${localSlot}`);
+        }
+      }
+      
+      // Process FU Main capacity sections (V, X, VB) - look for the actual section groups
+      console.log('🔍 Processing FU Main capacity sections (V, X, VB)...');
+      
+      // Look for the specific section groups in the SVG
+      const sectionGroups = [
+        {
+          name: 'V',
+          transform: 'translate(-3, 49)',
+          selector: '<g transform="translate(-3, 49)">',
+          endIndex: svgString.indexOf('</g>', svgString.indexOf('<g transform="translate(-3, 49)">'))
+        },
+        {
+          name: 'VB', 
+          transform: 'translate(101, -3)',
+          selector: '<g transform="translate(101, -3)">',
+          endIndex: svgString.indexOf('</g>', svgString.indexOf('<g transform="translate(101, -3)">'))
+        },
+        {
+          name: 'X',
+          transform: 'translate(101, 101)', 
+          selector: '<g transform="translate(101, 101)">',
+          endIndex: svgString.indexOf('</g>', svgString.indexOf('<g transform="translate(101, 101)">'))
+        }
+      ];
+      
+      console.log('🔍 SVG content length:', svgString.length);
+      console.log('🔍 Looking for sections in SVG...');
+      
+      for (const section of sectionGroups) {
+        const startIndex = svgString.indexOf(section.selector);
+        console.log(`🔍 Section ${section.name}: selector="${section.selector}", startIndex=${startIndex}`);
+        
+        if (startIndex === -1) {
+          console.log(`⚠️ Section ${section.name} not found in SVG`);
+          
+          // Try alternative selectors - maybe the format is slightly different
+          const altSelectors = [
+            `<g transform="${section.transform}">`,
+            `<g transform='${section.transform}'>`,
+            `<g transform="translate(${section.transform.replace('translate(', '').replace(')', '')})">`,
+          ];
+          
+          for (const altSelector of altSelectors) {
+            const altIndex = svgString.indexOf(altSelector);
+            if (altIndex !== -1) {
+              console.log(`✅ Found section ${section.name} with alternative selector: ${altSelector}`);
+              section.selector = altSelector;
+              section.endIndex = svgString.indexOf('</g>', altIndex);
+              break;
+            }
+          }
+          
+          if (svgString.indexOf(section.selector) === -1) {
+            console.log(`❌ Section ${section.name} not found with any selector`);
+            continue;
+          }
+        }
+        
+        console.log(`🎯 Found FU Main capacity section: ${section.name}`);
+        
+        // Extract coordinates from transform
+        const coords = section.transform.match(/translate\(([^)]+)\)/);
+        let x = 0, y = 0;
+        if (coords) {
+          const xy = coords[1].split(/[,\s]+/).map(parseFloat);
+          x = xy[0] || 0;
+          y = xy[1] || 0;
+        }
+        
+        // Find the section background rect for dimensions
+        const sectionStart = startIndex + section.selector.length;
+        const sectionEnd = section.endIndex > -1 ? section.endIndex : svgString.indexOf('</g>', startIndex);
+        const sectionContent = svgString.substring(sectionStart, sectionEnd);
+        
+        // Look for the capacity background rect
+        const rectRegex = /<rect[^>]*x=["']([^"']+)["'][^>]*y=["']([^"']+)["'][^>]*width=["']([^"']+)["'][^>]*height=["']([^"']+)["'][^>]*>/;
+        const rectMatch = rectRegex.exec(sectionContent);
+        
+        let width = 100; // Default dimensions
+        let height = 50;
+        
+        if (rectMatch) {
+          const rectX = parseFloat(rectMatch[1]);
+          const rectY = parseFloat(rectMatch[2]);
+          const rectWidth = parseFloat(rectMatch[3]);
+          const rectHeight = parseFloat(rectMatch[4]);
+          
+          if (!isNaN(rectWidth) && !isNaN(rectHeight) && rectWidth > 0 && rectHeight > 0) {
+            width = rectWidth;
+            height = rectHeight;
+          }
+        }
+        
+        // Add the capacity section as a clickable spot
+        spots.push({
+          id: `section-${section.name}`,
+          x: x,
+          y: y,
+          width: width,
+          height: height,
+          spotNumber: section.name,
+          spotId: `section-${section.name}`,
+        });
+        
+        console.log(`✅ Added FU Main section: ${section.name} at (${x}, ${y}) size ${width}x${height} ID: section-${section.name}`);
+      }
+      
+      // Alternative approach: Look for sections by finding text elements with V, X, VB
+      console.log('🔍 Trying alternative section detection by text content...');
+      const sectionLetters = ['V', 'X', 'VB'];
+      
+      for (const letter of sectionLetters) {
+        // Look for text elements containing the section letter
+        const textRegex = new RegExp(`<text[^>]*>${letter}<\\/text>`, 'i');
+        const textMatch = textRegex.exec(svgString);
+        
+        if (textMatch) {
+          console.log(`🎯 Found text element for section ${letter}:`, textMatch[0]);
+          
+          // Find the parent group of this text element
+          const textIndex = textMatch.index;
+          const beforeText = svgString.substring(0, textIndex);
+          
+          // Look for the parent group
+          let searchPos = textIndex;
+          let parentGroupStart = -1;
+          
+          while (searchPos >= 0) {
+            const lastGroupOpen = beforeText.lastIndexOf('<g', searchPos);
+            const lastGroupClose = beforeText.lastIndexOf('</g>', searchPos);
+            
+            if (lastGroupOpen > lastGroupClose && lastGroupOpen >= 0) {
+              parentGroupStart = lastGroupOpen;
+              break;
+            }
+            searchPos = lastGroupOpen - 1;
+          }
+          
+          if (parentGroupStart >= 0) {
+            const groupEnd = svgString.indexOf('</g>', parentGroupStart);
+            const groupContent = svgString.substring(parentGroupStart, groupEnd);
+            
+            console.log(`🔍 Found parent group for section ${letter}:`, groupContent.substring(0, 100) + '...');
+            
+            // Extract transform from this group
+            const transformMatch = groupContent.match(/transform=["']([^"']+)["']/);
+            if (transformMatch) {
+              const transform = transformMatch[1];
+              console.log(`🎯 Extracted transform for section ${letter}: ${transform}`);
+              
+              // Parse coordinates
+              const coords = transform.match(/translate\(([^)]+)\)/);
+              let x = 0, y = 0;
+              if (coords) {
+                const xy = coords[1].split(/[,\s]+/).map(parseFloat);
+                x = xy[0] || 0;
+                y = xy[1] || 0;
+              }
+              
+              // Look for rect in this group for dimensions
+              const rectMatch = groupContent.match(/<rect[^>]*width=["']([^"']+)["'][^>]*height=["']([^"']+)["']/);
+              let width = 100, height = 50;
+              
+              if (rectMatch) {
+                width = parseFloat(rectMatch[1]) || 100;
+                height = parseFloat(rectMatch[2]) || 50;
+              }
+              
+              // Check if this section already exists
+              const existingSection = spots.find(s => s.id === `section-${letter}`);
+              if (!existingSection) {
+                spots.push({
+                  id: `section-${letter}`,
+                  x: x,
+                  y: y,
+                  width: width,
+                  height: height,
+                  spotNumber: letter,
+                  spotId: `section-${letter}`,
+                });
+                
+                console.log(`✅ Added ${letter} section via text detection: at (${x}, ${y}) size ${width}x${height}`);
+              } else {
+                console.log(`ℹ️ Section ${letter} already exists, skipping duplicate`);
+              }
+            }
+          }
+        } else {
+          console.log(`⚠️ No text element found for section ${letter}`);
+        }
+      }
+      
+      // Also look for text elements that might indicate spot numbers
+      const textRegex = /<text[^>]*>([^<]+)<\/text>/g;
+      while ((match = textRegex.exec(svgString)) !== null) {
+        const textContent = match[1].trim();
+        const textElement = match[0];
+        
+        // SPOT 4 DEBUG: Log all text elements found
+        console.log(`🔍 TEXT DEBUG: Found text element: "${textContent}"`);
+        console.log(`🔍 TEXT DEBUG: Full text element: ${textElement.substring(0, 200)}...`);
+        
+        // Check if text looks like a spot number
+        if (/^\d+$/.test(textContent)) {
+          console.log(`🚨 SPOT 4 DEBUG: Found numeric text: "${textContent}" - this could become spot ${textContent}!`);
+          
+          const xMatch = textElement.match(/x=["']([^"']+)["']/);
+          const yMatch = textElement.match(/y=["']([^"']+)["']/);
+          
+          if (xMatch && yMatch) {
+            const x = parseFloat(xMatch[1]);
+            const y = parseFloat(yMatch[1]);
+            
+            console.log(`🚨 SPOT 4 DEBUG: Text coordinates: x=${x}, y=${y}`);
+            console.log(`🚨 SPOT 4 DEBUG: This text could create a touchable spot at road position!`);
+            
+            // Check if these coordinates look like they're in a road area
+            const isInRoadArea = (x < 50 || y < 50 || x > 1200 || y > 300);
+            if (isInRoadArea) {
+              console.log(`🚨 SPOT 4 DEBUG: TEXT IS IN ROAD AREA! This is likely the problematic spot ${textContent}!`);
+            }
+          }
+        }
+        
+        // Check if text looks like a spot number
+        if (/^\d+$/.test(textContent)) {
+          console.log(`🚨 SPOT 4 DEBUG: Found numeric text: "${textContent}" - this could become spot ${textContent}!`);
+          
+          const xMatch = textElement.match(/x=["']([^"']+)["']/);
+          const yMatch = textElement.match(/y=["']([^"']+)["']/);
+          
+          if (xMatch && yMatch) {
+            const x = parseFloat(xMatch[1]);
+            const y = parseFloat(yMatch[1]);
+            
+            console.log(`🚨 SPOT 4 DEBUG: Text coordinates: x=${x}, y=${y}`);
+            console.log(`🚨 SPOT 4 DEBUG: This text could create a touchable spot at road position!`);
+            
+            // Check if these coordinates look like they're in a road area
+            const isInRoadArea = (x < 50 || y < 50 || x > 1200 || y > 300);
+            if (isInRoadArea) {
+              console.log(`🚨 SPOT 4 DEBUG: TEXT IS IN ROAD AREA! This is likely the problematic spot ${textContent}!`);
+            }
+            
+            // CRITICAL FIX: Check if this text element is inside a parking spot group
+            // If it is, we should NOT create a separate touchable spot from it
+            const textStartIndex = textRegex.lastIndex - textElement.length;
+            const precedingText = svgString.substring(Math.max(0, textStartIndex - 500), textStartIndex);
+            
+            // Check if the text is inside a parking spot group (has data-type="parking-slot")
+            const isInParkingSpotGroup = precedingText.includes('data-type="parking-slot"') ||
+                                       precedingText.includes('data-slot=') ||
+                                       precedingText.includes('data-section=');
+            
+            if (isInParkingSpotGroup) {
+              console.log(`🚫 TEXT FIX: Skipping text "${textContent}" - it's inside a parking spot group, should not create separate touchable`);
+              continue;
+            }
+            
+            // Check if we already have a spot at this location
+            const existingSpot = spots.find(s => 
+              Math.abs(s.x - x) < 20 && Math.abs(s.y - y) < 20
+            );
+            
+            if (!existingSpot) {
+              console.log(`🚨 SPOT 4 DEBUG: Creating spot from text "${textContent}" at (${x}, ${y})`);
+              spots.push({
+                id: `text-spot-${textContent}`,
+                x: x - 15,
+                y: y - 10,
+                width: 30,
+                height: 20,
+                spotNumber: textContent,
+                spotId: `text-spot-${textContent}`,
+              });
+              
+              if (textContent === '4') {
+                console.log(`🚨 SPOT 4 DEBUG: CREATED SPOT 4 FROM TEXT! This is the culprit!`);
+              }
+            }
+          }
+        }
+      }
+      
+      console.log(`✅ Parsed ${spots.length} clickable spots from SVG`);
+    } catch (error) {
+      console.error('❌ Error parsing SVG:', error);
+    }
+    
+    console.log(`🎯 Total parking spots found: ${spots.length}`);
+    console.log('📍 Final spot list:', spots.map(s => ({ 
+      id: s.id, 
+      spotNumber: s.spotNumber, 
+      x: s.x, 
+      y: s.y, 
+      width: s.width, 
+      height: s.height,
+      section: (s as any).section,
+      localSlot: (s as any).localSlot
+    })));
+    
+    // Log any suspicious spots that might be in roads
+    const suspiciousSpots = spots.filter(s => 
+      s.id.includes('4') && 
+      (s.x < 50 || s.y < 50 || s.x > 1200 || s.y > 300) // Check if in road-like areas
+    );
+    if (suspiciousSpots.length > 0) {
+      console.log('⚠️ Suspicious spots (possible road elements):', suspiciousSpots);
+    }
+    
+    return spots;
+  };
+
+  // Function to load spot statuses from backend (with smooth update like attendant dashboard)
+  const loadSpotStatuses = async (areaId: number, skipChangeCheck = false) => {
+    try {
+      console.log('📊 Loading spot statuses for area:', areaId);
+      const response = await ApiService.getParkingSpotsStatus(areaId);
+      
+      if (response.success && response.data.spots) {
+        // Create a Map for quick lookup by spot_number and ID
+        const newStatusMap = new Map();
+        response.data.spots.forEach((spot: any) => {
+          // Store by spot_number (primary key)
+          newStatusMap.set(spot.spot_number, spot);
+          // Also store by ID for fallback matching (matches HomeScreen approach)
+          newStatusMap.set(spot.id.toString(), spot);
+        });
+        
+        // Only update if there are changes (to avoid unnecessary re-renders)
+        if (!skipChangeCheck) {
+          setSpotStatuses(currentStatuses => {
+            // Check if there are any changes
+            let hasChanges = false;
+            
+            // Check if any spot status changed
+            for (const [spotNumber, newSpot] of newStatusMap.entries()) {
+              const currentSpot = currentStatuses.get(spotNumber);
+              if (!currentSpot || currentSpot.status !== newSpot.status) {
+                hasChanges = true;
+                break;
+              }
+            }
+            
+            // Also check if any spots were added or removed
+            if (!hasChanges && currentStatuses.size !== newStatusMap.size) {
+              hasChanges = true;
+            }
+            
+            if (hasChanges) {
+              console.log('📊 Spot statuses have changes, updating...');
+              return newStatusMap;
+            } else {
+              console.log('📊 No changes detected in spot statuses, skipping update');
+              return currentStatuses;
+            }
+          });
+        } else {
+          // Initial load - always update
+          setSpotStatuses(newStatusMap);
+          console.log(`✅ Loaded ${newStatusMap.size} spot statuses`);
+        }
+      } else {
+        console.log('⚠️ No spot statuses found');
+        if (skipChangeCheck) {
+          setSpotStatuses(new Map());
+        }
+      }
+    } catch (error) {
+      console.error('❌ Error loading spot statuses:', error);
+      if (skipChangeCheck) {
+        setSpotStatuses(new Map());
+      }
+    }
+  };
+
+  // Function to load SVG content using AJAX
+  const loadSvgContent = async (forceRefresh = false) => {
+    if (!bookingData?.parkingArea?.id) return;
+    
+    // Clear existing content if forcing refresh
+    if (forceRefresh) {
+      setSvgContent('');
+      setClickableSpots([]);
+    }
+    
+    setIsLoadingSvg(true);
+    try {
+      console.log('🖼️ Loading parking layout for area:', bookingData.parkingArea.id, forceRefresh ? '(FORCE REFRESH)' : '');
+      
+      // Get layout info
+      const layoutInfo = await ApiService.getParkingAreaLayout(bookingData.parkingArea.id);
+      console.log('📊 Layout response:', layoutInfo);
+      
+      if (layoutInfo.success && layoutInfo.data.hasLayout && layoutInfo.data.layoutSvg) {
+        const svg = layoutInfo.data.layoutSvg;
+        setSvgContent(svg);
+        setLayoutId(layoutInfo.data.layoutId);
+        
+        // Parse SVG for clickable elements
+        const spots = parseSvgForClickableElements(layoutInfo.data.layoutSvg);
+        setClickableSpots(spots);
+        
+        // Load spot statuses in parallel with SVG
+        loadSpotStatuses(bookingData.parkingArea.id, true);
+        
+        // Load capacity sections from database
+        await fetchCapacitySections(bookingData.parkingArea.id);
+      } else {
+        console.log('❌ No layout available for this area');
+        setSvgContent('');
+        setClickableSpots([]);
+        setLayoutId(null);
+      }
+    } catch (error) {
+      console.error('❌ Error loading SVG content:', error);
+      setSvgContent('');
+      setClickableSpots([]);
+      setLayoutId(null);
+    } finally {
+      setIsLoadingSvg(false);
+    }
+  };
+
+  // Fetch capacity sections from database (same as attendant)
+  const fetchCapacitySections = async (areaId: number) => {
+    try {
+      console.log('🔄 Fetching capacity sections from database...');
+      const response = await ApiService.getCapacityStatus(areaId);
+      console.log('📊 Full capacity sections response:', response);
+      
+      if (response.success) {
+        console.log('📊 All capacity sections received:', response.data);
+        
+        // Filter only motorcycle capacity sections
+        const motorcycleSections = response.data.filter(section => 
+          section.vehicleType.toLowerCase() === 'motorcycle'
+        );
+        console.log('🏍️ Motorcycle capacity sections from database:', motorcycleSections);
+        console.log('🏍️ Setting capacitySections state with:', motorcycleSections.length, 'sections');
+        setCapacitySections(motorcycleSections);
+      } else {
+        console.log('❌ Failed to fetch capacity sections:', (response as any).message || 'Unknown error');
+      }
+    } catch (error) {
+      console.error('❌ Error fetching capacity sections:', error);
+    }
+  };
+
+  // Get detailed section data for modal display
+  const getDetailedSectionData = (sectionName: string) => {
+    const sectionData = capacitySections.find(section => 
+      section.sectionName.toLowerCase() === sectionName.toLowerCase()
+    );
+    
+    if (!sectionData) return null;
+    
+    // Calculate detailed counts using the same formula as attendant dashboard
+    const totalCapacity = sectionData.totalCapacity;
+    const occupied = sectionData.parkedCount || 0;
+    const available = sectionData.availableCapacity;
+    const reserved = sectionData.reservedCount || 0;
+    
+    console.log('📊 Capacity Calculation (Attendant Formula):', {
+      sectionName,
+      totalCapacity,
+      databaseOccupied: occupied,
+      databaseAvailable: available,
+      databaseReserved: reserved,
+      formula: 'Using database values directly from getCapacityStatus API',
+      apiResponse: sectionData
+    });
+    
+    return {
+      ...sectionData,
+      reservedCount: reserved,
+      occupiedCount: occupied,
+      availableCount: available,
+      totalSpots: totalCapacity,
+      utilizationRate: ((totalCapacity - available) / totalCapacity) * 100
+    };
+  };
+
+  // Load SVG when layout tab is activated - always fetch fresh data
+  useEffect(() => {
+    if (activeTab === 'layout' && bookingData) {
+      loadSvgContent(true); // Force refresh when tab is activated
+    }
+  }, [activeTab, bookingData]);
+
+  // Real-time polling for spot status updates (like attendant dashboard)
+  useEffect(() => {
+    if (activeTab !== 'layout' || !bookingData?.parkingArea?.id) {
+      return; // Only poll when layout tab is active
+    }
+
+    let pollingInterval: ReturnType<typeof setInterval> | null = null;
+    
+    // Start polling every 10 seconds to update spot statuses
+    const startPolling = () => {
+      console.log('🔄 Starting real-time polling for parking spot statuses...');
+      
+      pollingInterval = setInterval(async () => {
+        try {
+          console.log('📡 Polling spot statuses for real-time updates...');
+          await loadSpotStatuses(bookingData.parkingArea.id);
+          
+          // Also poll capacity sections for real-time updates
+          console.log('📡 Polling capacity sections for real-time updates...');
+          await fetchCapacitySections(bookingData.parkingArea.id);
+        } catch (error) {
+          console.error('❌ Error during real-time polling:', error);
+        }
+      }, 10000); // Poll every 10 seconds (same as attendant dashboard)
+    };
+
+    // Start polling after initial load
+    const timer = setTimeout(() => {
+      startPolling();
+    }, 2000); // Wait 2 seconds after initial load
+
+    // Cleanup function
+    return () => {
+      if (timer) {
+        clearTimeout(timer);
+      }
+      if (pollingInterval) {
+        console.log('🛑 Stopping real-time polling for spot statuses');
+        clearInterval(pollingInterval);
+      }
+    };
+  }, [activeTab, bookingData?.parkingArea?.id]);
+
+  // Debug capacity sections state changes
+  useEffect(() => {
+    console.log('🔄 capacitySections state updated:', capacitySections);
+    console.log('🔄 capacitySections length:', capacitySections.length);
+    capacitySections.forEach((section, index) => {
+      console.log(`🔄 Section ${index + 1}:`, {
+        sectionName: section.sectionName,
+        vehicleType: section.vehicleType,
+        totalCapacity: section.totalCapacity,
+        availableCapacity: section.availableCapacity,
+        parkedCount: section.parkedCount,
+        reservedCount: section.reservedCount
+      });
+    });
+  }, [capacitySections]);
+
+  // Force hide loading overlay when screen mounts to prevent touch blocking
+  useEffect(() => {
+    console.log('🎯 ActiveParkingScreen: Mounting, force hiding loading overlay...');
+    hideLoading();
+    
+    // Force hide all modals to prevent covering the layout
+    setShowSpotModal(false);
+    setShowTestModal(false);
+    setShowParkingEndModal(false);
+    
+    // Also hide loading after a short delay in case of race conditions
+    const timer = setTimeout(() => {
+      hideLoading();
+      setShowSpotModal(false);
+      setShowTestModal(false);
+      setShowParkingEndModal(false);
+      console.log('🎯 ActiveParkingScreen: Force hide loading and modals after delay');
+    }, 500);
+    
+    return () => clearTimeout(timer);
+  }, [hideLoading]);
+
+  // Center the parking layout content when it loads - DIFFERENT CENTERING FOR EACH AREA - NESTED SCROLLVIEWS
+  useEffect(() => {
+    if (scrollViewRef.current && verticalScrollViewRef.current && svgDimensions.width > 0 && svgDimensions.height > 0) {
+      const horizontalScrollView = scrollViewRef.current;
+      const verticalScrollView = verticalScrollViewRef.current;
+      
+      // Get actual ScrollView dimensions
+      const scrollViewLayout = {
+        width: screenWidth - 20, // Minimize padding to fill maroon border
+        height: Math.max(500, Dimensions.get('window').height * 0.5) // Use 50% of screen height
+      };
+      
+      // Calculate content dimensions with scale
+      const contentWidth = svgDimensions.width * scale + 10; // No zoom needed
+      const contentHeight = svgDimensions.height * scale + 10; // No zoom needed
+      
+      // DETECT PARKING AREA TYPE for different centering
+      const parkingAreaName = bookingData?.parkingArea?.name || '';
+      const isFPAArea = parkingAreaName.toLowerCase().includes('fpa');
+      const isFUArea = parkingAreaName.toLowerCase().includes('fu');
+      
+      let offsetX, offsetY;
+      
+      if (isFPAArea) {
+        // FPA: Center the layout (smaller, needs centering)
+        offsetX = Math.max(0, (contentWidth - scrollViewLayout.width) / 2);
+        offsetY = Math.max(0, (contentHeight - scrollViewLayout.height) / 2);
+        console.log('🎯 FPA AREA - Centered positioning');
+      } else {
+        // FU Main or others: Start from top-left (larger, needs to show parking area)
+        offsetX = 0; // Start from left to show parking area
+        offsetY = 0; // Start from top to show parking area
+        console.log('🎯 FU MAIN AREA - Top-left positioning');
+      }
+      
+      // Scroll both nested ScrollViews to appropriate position
+      setTimeout(() => {
+        horizontalScrollView.scrollTo({ x: offsetX, y: 0, animated: false });
+        verticalScrollView.scrollTo({ x: 0, y: offsetY, animated: false });
+        console.log('🎯 PARKING AREA POSITIONING - NESTED SCROLLVIEWS:', { 
+          offsetX, 
+          offsetY, 
+          contentWidth, 
+          contentHeight,
+          scrollViewWidth: scrollViewLayout.width,
+          scrollViewHeight: scrollViewLayout.height,
+          screenWidth,
+          screenHeight: Dimensions.get('window').height,
+          scale,
+          parkingAreaName,
+          areaType: isFPAArea ? 'FPA' : isFUArea ? 'FU Main' : 'Other'
+        });
+      }, 100); // Faster positioning
+    }
+  }, [svgDimensions, scale, screenWidth, bookingData?.parkingArea?.name]);
+
+  // Fetch booking data when component mounts
+  useEffect(() => {
+    const fetchBookingData = async () => {
+      try {
+        console.log('🎯 ActiveParkingScreen: Starting fetchBookingData...');
+        setIsBookingLoading(true);
+        setBookingError(null);
+        
+        // Get reservation ID from params (passed from HomeScreen)
+        const reservationId = params.reservationId || params.sessionId;
+        console.log('🎯 ActiveParkingScreen: Reservation ID from params:', reservationId);
+        
+        let targetReservationId: number | null = null;
+        
+        if (reservationId) {
+          // Use reservation ID from params
+          targetReservationId = Number(reservationId);
+          console.log('🎯 ActiveParkingScreen: Using reservation ID from params:', targetReservationId);
+        } else {
+          // No params, try to find active booking
+          console.log('🎯 ActiveParkingScreen: No params, checking for active bookings...');
+          const bookingsResponse = await ApiService.getMyBookings();
+          if (bookingsResponse.success && bookingsResponse.data.bookings.length > 0) {
+            const activeReservation = bookingsResponse.data.bookings.find(
+              (booking: any) => booking.bookingStatus === 'active' || booking.bookingStatus === 'reserved'
+            );
+            
+            if (activeReservation) {
+              targetReservationId = activeReservation.reservationId;
+              console.log('🎯 ActiveParkingScreen: Found active reservation:', targetReservationId);
+            }
+          }
+        }
+        
+        // If we have a reservation ID, fetch full booking details (includes qrKey)
+        if (targetReservationId) {
+          console.log('🎯 ActiveParkingScreen: Fetching booking details for:', targetReservationId);
+          const response = await ApiService.getBookingDetails(targetReservationId);
+          if (response.success && response.data) {
+            console.log('🎯 ActiveParkingScreen: Successfully fetched booking details');
+            // Update booking data with fresh data (includes qrKey)
+            setBookingData(response.data);
+            
+            // Update timer state if booking is active
+            if (response.data.bookingStatus === 'active' && response.data.timestamps?.startTime) {
+              const startTime = new Date(response.data.timestamps.startTime).getTime();
+              parkingStartTime.current = startTime;
+              setIsTimerRunning(true);
+              const calculatedElapsed = Math.floor((Date.now() - startTime) / 1000);
+              setElapsedTime(calculatedElapsed);
+              setQrScanned(true);
+              console.log('🎯 ActiveParkingScreen: Booking is active, timer started');
+            } else if (response.data.bookingStatus === 'reserved') {
+              // Booking is reserved but not active yet
+              setIsTimerRunning(false);
+              setElapsedTime(0);
+              setQrScanned(false);
+              console.log('🎯 ActiveParkingScreen: Booking is reserved, waiting for attendant');
+            } else {
+              // Booking is completed or cancelled
+              console.log('🎯 ActiveParkingScreen: Booking is completed/cancelled:', response.data.bookingStatus);
+              setBookingData(null);
+              setBookingError('This booking has been completed or cancelled.');
+            }
+          } else {
+            console.log('🎯 ActiveParkingScreen: No booking details found');
+            setBookingData(null);
+            setBookingError('Booking details not found. The booking may have expired.');
+          }
+        } else {
+          console.log('🎯 ActiveParkingScreen: No reservation ID found');
+          setBookingData(null);
+          setBookingError('No active booking found. Please book a parking spot first.');
+        }
+      } catch (error) {
+        console.error('🎯 ActiveParkingScreen: Error fetching booking data:', error);
+        setBookingData(null);
+        setBookingError('Failed to load booking data. Please try again.');
+      } finally {
+        setIsBookingLoading(false);
+      }
+    };
+
+    fetchBookingData();
+  }, [params.reservationId, params.sessionId]); // Removed router dependency
+
+  // Simple local timer - ONLY controlled by attendant scans
+  useEffect(() => {
+    if (isTimerRunning && parkingStartTime.current !== null) {
+      const interval = setInterval(() => {
+        const now = Date.now();
+        const elapsed = Math.floor((now - parkingStartTime.current!) / 1000);
+        setElapsedTime(elapsed);
+        
+        // Update progress animation
+        const progress = Math.min(elapsed / totalParkingTime, 1);
+        Animated.timing(progressAnim, {
+          toValue: progress,
+          duration: 1000,
+          useNativeDriver: false,
+        }).start();
+      }, 1000);
+      
+      intervalRef.current = interval;
+      
+      return () => {
+        if (intervalRef.current) {
+          clearInterval(intervalRef.current);
+        }
+      };
+    } else {
+      if (intervalRef.current) {
+        clearInterval(intervalRef.current);
+      }
+    }
+  }, [isTimerRunning, parkingStartTime.current, totalParkingTime, progressAnim]);
+
+  // Refresh data when screen comes into focus
+  useFocusEffect(
+    React.useCallback(() => {
+      const refreshBookingData = async () => {
+        try {
+          // Get reservation ID from params (passed from HomeScreen)
+          const reservationId = params.reservationId || params.sessionId;
+          
+          let targetReservationId: number | null = null;
+          
+          if (reservationId) {
+            // Use reservation ID from params
+            targetReservationId = Number(reservationId);
+          } else {
+            // No params, try to find active booking
+            const bookingsResponse = await ApiService.getMyBookings();
+            if (bookingsResponse.success && bookingsResponse.data.bookings.length > 0) {
+              const activeReservation = bookingsResponse.data.bookings.find(
+                (booking: any) => booking.bookingStatus === 'active' || booking.bookingStatus === 'reserved'
+              );
+              
+              if (activeReservation) {
+                targetReservationId = activeReservation.reservationId;
+              }
+            }
+          }
+          
+          // If we have a reservation ID, fetch full booking details (includes qrKey)
+          if (targetReservationId) {
+            const response = await ApiService.getBookingDetails(targetReservationId);
+            if (response.success && response.data) {
+              // Update booking data with fresh data (includes qrKey)
+              setBookingData(response.data);
+              
+              // Update timer state if booking is active
+              if (response.data.bookingStatus === 'active' && response.data.timestamps?.startTime) {
+                const startTime = new Date(response.data.timestamps.startTime).getTime();
+                parkingStartTime.current = startTime;
+                setIsTimerRunning(true);
+                const calculatedElapsed = Math.floor((Date.now() - startTime) / 1000);
+                setElapsedTime(calculatedElapsed);
+                setQrScanned(true);
+              } else if (response.data.bookingStatus === 'reserved') {
+                // Booking is reserved but not active yet
+                setIsTimerRunning(false);
+                setElapsedTime(0);
+                setQrScanned(false);
+              } else {
+                // Booking is completed or cancelled
+                setBookingData(null);
+                setIsTimerRunning(false);
+                setElapsedTime(0);
+                setParkingEndTime(null);
+                setQrScanned(false);
+                parkingStartTime.current = null;
+              }
+            }
+          } else if (bookingData?.reservationId) {
+            // Fallback: if we have booking data but couldn't find it, try to refresh it
+            const response = await ApiService.getBookingDetails(bookingData.reservationId);
+            if (response.success && response.data) {
+              setBookingData(response.data);
+            }
+          }
+        } catch (error) {
+          console.error('Error refreshing booking data:', error);
+        }
+      };
+      
+      refreshBookingData();
+    }, [params.reservationId, params.sessionId])
+  );
+
+  // Real-time polling to sync with attendant actions
+  useEffect(() => {
+    // Don't poll if user is not authenticated
+    if (!isAuthenticated) {
+      console.log('🔐 User not authenticated - skipping reservation polling');
+      return;
+    }
+
+    if (!bookingData?.reservationId) return;
+
+    let pollingInterval: ReturnType<typeof setInterval> | null = null;
+
+    const pollReservationStatus = async () => {
+      // Double-check authentication before each poll
+      if (!isAuthenticated) {
+        console.log('🔐 User logged out during polling - stopping');
+        if (pollingInterval) {
+          clearInterval(pollingInterval);
+          pollingInterval = null;
+        }
+        return;
+      }
+
+      try {
+        console.log('🔄 Polling reservation status for real-time sync...');
+        const response = await ApiService.getBookingDetails(bookingData.reservationId);
+        
+        if (response.success) {
+          const bookingData = response.data;
+          console.log('📊 Current booking status:', bookingData);
+
+          // If attendant started the session and our timer isn't running
+          if (bookingData.bookingStatus === 'active' && !isTimerRunning && bookingData.timestamps.startTime) {
+            console.log('🟢 Attendant started session - syncing timer');
+            // Use current time as start time to ensure timer starts from 0
+            // This avoids delays from database time vs client time
+            const currentTime = Date.now();
+            parkingStartTime.current = currentTime;
+            setIsTimerRunning(true);
+            setElapsedTime(0); // Always start from 0 when first detected
+            setQrScanned(true);
+            console.log(`⏱️ Timer started from 0 at ${new Date(currentTime).toISOString()}`);
+          }
+          
+          // If attendant ended the session and our timer is still running
+          if (bookingData.bookingStatus === 'completed' && isTimerRunning) {
+            console.log('🔴 Attendant ended session - stopping timer');
+            setIsTimerRunning(false);
+            setParkingEndTime(Date.now());
+            
+            // Fetch parking end details
+            try {
+              const endDetailsResponse = await ApiService.getBookingDetails(bookingData.reservationId);
+              if (endDetailsResponse.success) {
+                const details = endDetailsResponse.data;
+                // Calculate duration
+                const startTime = new Date(details.timestamps.startTime);
+                const endTime = new Date();
+                const durationMinutes = Math.ceil((endTime.getTime() - startTime.getTime()) / (1000 * 60));
+                // Convert to decimal hours (e.g., 30 minutes = 0.50 hours, 90 minutes = 1.50 hours)
+                const durationHours = durationMinutes / 60;
+                
+                // Wait a moment for backend to process the deduction, then get updated balance
+                await new Promise(resolve => setTimeout(resolve, 500));
+                
+                // Get user's subscription balance AFTER deduction (balance should already be updated by backend)
+                const balanceResponse = await ApiService.getSubscriptionBalance();
+                const balanceHours = balanceResponse.success ? balanceResponse.data.total_hours_remaining : 0;
+                
+                // Check for penalty information from booking details
+                const penaltyInfo = details.penaltyInfo || null;
+                const hasPenalty = penaltyInfo?.hasPenalty || false;
+                const penaltyHours = penaltyInfo?.penaltyHours || 0;
+
+                setParkingEndDetails({
+                  durationMinutes,
+                  durationHours,
+                  chargeHours: durationHours, // Use decimal hours to match backend deduction
+                  balanceHours: balanceHours, // This is the balance AFTER deduction from backend
+                  startTime: details.timestamps.startTime,
+                  endTime: endTime.toISOString(),
+                  areaName: details.parkingArea?.name || 'Unknown',
+                  spotNumber: details.parkingSlot?.spotNumber || 'Unknown',
+                  hasPenalty: hasPenalty,
+                  penaltyHours: penaltyHours
+                });
+                setShowParkingEndModal(true);
+
+                // Show alert if there's a penalty
+                if (hasPenalty && penaltyHours > 0) {
+                  const penaltyHoursFormatted = Math.floor(penaltyHours);
+                  const penaltyMinutesFormatted = Math.round((penaltyHours - penaltyHoursFormatted) * 60);
+                  Alert.alert(
+                    'Penalty Notice',
+                    `You exceeded your remaining balance by ${penaltyHoursFormatted} hour${penaltyHoursFormatted !== 1 ? 's' : ''} ${penaltyMinutesFormatted} minute${penaltyMinutesFormatted !== 1 ? 's' : ''}. This penalty will be deducted from your next subscription plan.`,
+                    [{ text: 'OK', style: 'default' }]
+                  );
+                }
+              }
+            } catch (error) {
+              console.error('Error fetching parking end details:', error);
+              // Still show modal with basic info
+              const startTime = bookingData.timestamps?.startTime ? new Date(bookingData.timestamps.startTime) : new Date();
+              const endTime = new Date();
+              const durationMinutes = Math.ceil((endTime.getTime() - startTime.getTime()) / (1000 * 60));
+              // Convert to decimal hours (e.g., 30 minutes = 0.50 hours, 90 minutes = 1.50 hours)
+              const durationHours = durationMinutes / 60;
+              
+              setParkingEndDetails({
+                durationMinutes,
+                durationHours,
+                chargeHours: durationHours, // Use decimal hours to match backend deduction
+                balanceHours: 0,
+                startTime: startTime.toISOString(),
+                endTime: endTime.toISOString(),
+                areaName: bookingData.parkingArea?.name || 'Unknown',
+                spotNumber: bookingData.parkingSlot?.spotNumber || 'Unknown'
+              });
+              setShowParkingEndModal(true);
+            }
+          }
+        }
+      } catch (error) {
+        // Handle authentication errors gracefully - user logged out
+        if (error instanceof Error && (
+          error.message.includes('Authentication error') ||
+          error.message.includes('Please login again') ||
+          error.message.includes('Access token required') ||
+          error.message.includes('401')
+        )) {
+          console.log('🔐 User logged out - stopping reservation polling');
+          // Clear booking data and stop polling when user is logged out
+          setBookingData(null);
+          setElapsedTime(0);
+          setParkingEndTime(null);
+          setQrScanned(false);
+          parkingStartTime.current = null;
+          if (pollingInterval) {
+            clearInterval(pollingInterval);
+            pollingInterval = null;
+          }
+          // Navigate back to home/login screen
+          router.replace('/screens/HomeScreen');
+        } else {
+          console.error('❌ Error polling reservation status:', error);
+        }
+      }
+    };
+
+    // Poll immediately, then start polling every 1 second for real-time updates
+    pollReservationStatus();
+    pollingInterval = setInterval(pollReservationStatus, 1000);
+
+    // Cleanup
+    return () => {
+      if (pollingInterval) {
+        clearInterval(pollingInterval);
+      }
+    };
+  }, [bookingData?.reservationId, isTimerRunning, isAuthenticated]);
+
+  const formatTime = (seconds: number) => {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    return `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+  };
+
+
+
+
+  const handleAddToFavorites = async () => {
+    if (bookingData) {
+      try {
+        console.log('Booking data:', JSON.stringify(bookingData, null, 2));
+        console.log('Parking slot data:', bookingData.parkingSlot);
+        
+        let favoriteIdentifier: string;
+        
+        // Check if this is a capacity section
+        if (bookingData.parkingSlot?.sectionName && bookingData.parkingSlot?.spotType === 'motorcycle') {
+          // For capacity sections, use the section name as the identifier
+          favoriteIdentifier = bookingData.parkingSlot.sectionName;
+          console.log('🎯 Capacity section detected, using section name:', favoriteIdentifier);
+        } else {
+          // For regular spots, get the parking spot ID
+          let parkingSpotId = bookingData.parkingSlot?.parkingSpotId;
+          
+          // Fallback: If parkingSpotId is not available, get it from reservation
+          if (!parkingSpotId) {
+            console.log('Parking spot ID not found in booking data, getting from reservation...');
+            const spotIdResponse = await ApiService.getParkingSpotIdFromReservation(bookingData.reservationId);
+            if (spotIdResponse.success) {
+              parkingSpotId = spotIdResponse.data.parkingSpotId;
+              console.log('Got parking spot ID from reservation:', parkingSpotId);
+            } else {
+              throw new Error('Failed to get parking spot ID from reservation');
+            }
+          }
+          
+          favoriteIdentifier = parkingSpotId.toString();
+          console.log('🎯 Regular spot detected, using parking spot ID:', favoriteIdentifier);
+        }
+        
+        console.log('🎯 Adding to favorites with identifier:', favoriteIdentifier);
+        
+        const response = await ApiService.addFavorite(favoriteIdentifier);
+        
+        if (response.success) {
+          // Check if it's already in favorites
+          if (response.message && response.message.includes('already in favorites')) {
+            Alert.alert(
+              'Already in Favorites!',
+              `${bookingData.parkingSpot.spotType === 'motorcycle' ? 'Section' : 'Parking spot'} ${bookingData.parkingSpot.spotNumber} at ${bookingData.parkingArea.name} is already in your favorites.`,
+              [{ text: 'OK' }]
+            );
+          } else {
+            Alert.alert(
+              'Added to Favorites!',
+              `${bookingData.parkingSlot.spotType === 'motorcycle' ? 'Section' : 'Parking spot'} ${bookingData.parkingSlot.spotNumber} at ${bookingData.parkingArea.name} has been added to your favorites.`,
+              [{ text: 'OK' }]
+            );
+          }
+        } else {
+          Alert.alert(
+            'Error',
+            response.message || 'Failed to add to favorites',
+            [{ text: 'OK' }]
+          );
+        }
+      } catch (error) {
+        console.error('Error adding to favorites:', error);
+        
+        // Check if the error message indicates it's already in favorites
+        if (error instanceof Error && error.message && error.message.includes('already in favorites')) {
+          Alert.alert(
+            'Already in Favorites!',
+            `${bookingData.parkingSlot.spotType === 'motorcycle' ? 'Section' : 'Parking spot'} ${bookingData.parkingSlot.spotNumber} at ${bookingData.parkingArea.name} is already in your favorites.`,
+            [{ text: 'OK' }]
+          );
+        } else {
+          Alert.alert(
+            'Error',
+            'Failed to add to favorites. Please try again.',
+            [{ text: 'OK' }]
+          );
+        }
+      }
+    }
+  };
+
+
+  const deductParkingTimeFromPlan = async (parkingDurationSeconds: number) => {
+    try {
+      // Calculate hours, minutes, seconds
+      const hours = Math.floor(parkingDurationSeconds / 3600);
+      const minutes = Math.floor((parkingDurationSeconds % 3600) / 60);
+      const seconds = parkingDurationSeconds % 60;
+      
+      // Here you would typically call an API to deduct time from user's plan
+      // For now, we'll just show the calculation
+      console.log(`Deducting ${hours}h ${minutes}m ${seconds}s from user's plan`);
+      
+      // TODO: Implement API call to deduct time from user's subscribed plan
+      // await ApiService.deductParkingTime({
+      //   userId: bookingData.userId,
+      //   duration: parkingDurationSeconds,
+      //   reservationId: bookingData.reservationId
+      // });
+      
+    } catch (error) {
+      console.error('Error deducting parking time from plan:', error);
+    }
+  };
+
+  const endParkingSession = async (reservationId: number) => {
+    try {
+      const response = await ApiService.endParkingSession(reservationId);
+      
+      if (response.success) {
+        console.log('✅ Parking session ended successfully');
+        console.log('✅ Booking status set to completed');
+        console.log('✅ Parking spot freed');
+      } else {
+        console.error('❌ Failed to end parking session:', response.message);
+      }
+    } catch (error) {
+      console.error('❌ Error ending parking session:', error);
+    }
+  };
+
+  // Show loading state while fetching booking data
+  if (isBookingLoading) {
+    return (
+      <View style={activeParkingScreenStyles.container}>
+        <SharedHeader 
+          title="Active Parking"
+        />
+        <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+          <ActivityIndicator size="large" color={colors.primary} />
+          <Text style={{ marginTop: 16, fontSize: 16, color: colors.textSecondary }}>
+            Loading booking details...
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  // Show error state if booking failed to load
+  if (bookingError) {
+    return (
+      <View style={activeParkingScreenStyles.container}>
+        <SharedHeader 
+          title="Active Parking"
+        />
+        <View style={activeParkingScreenStyles.emptyStateContainer}>
+          <Text style={activeParkingScreenStyles.emptyStateTitle}>Booking Error</Text>
+          <Text style={activeParkingScreenStyles.emptyStateMessage}>
+            {bookingError}
+          </Text>
+          <TouchableOpacity
+            style={activeParkingScreenStyles.goBackButton}
+            onPress={() => router.back()}
+          >
+            <Text style={activeParkingScreenStyles.goBackButtonText}>Go Back to Home</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[activeParkingScreenStyles.goBackButton, { marginTop: 10, backgroundColor: colors.primary }]}
+            onPress={() => {
+              setBookingError(null);
+              // Trigger the useEffect again by updating a dummy state
+              const dummy = Math.random();
+              console.log('🎯 ActiveParkingScreen: Retrying booking fetch...');
+            }}
+          >
+            <Text style={[activeParkingScreenStyles.goBackButtonText, { color: '#FFFFFF' }]}>Try Again</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
+  // Show error state if no booking data
+  if (!bookingData) {
+    return (
+      <View style={activeParkingScreenStyles.container}>
+        <SharedHeader 
+          title="Active Parking"
+        />
+        <View style={activeParkingScreenStyles.emptyStateContainer}>
+          <Text style={activeParkingScreenStyles.emptyStateTitle}>No Active Parking Session</Text>
+          <Text style={activeParkingScreenStyles.emptyStateMessage}>
+            You don't have any active parking reservations at the moment.
+          </Text>
+          <Text style={activeParkingScreenStyles.emptyStateSubMessage}>
+            Please log in and book a parking spot from the Home screen to start a new session.
+          </Text>
+          <TouchableOpacity
+            style={activeParkingScreenStyles.goBackButton}
+            onPress={() => router.back()}
+          >
+            <Text style={activeParkingScreenStyles.goBackButtonText}>Go Back to Home</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={activeParkingScreenStyles.container}>
+      <SharedHeader 
+        title="Active Parking"
+      />
+
+      <View style={activeParkingScreenStyles.content}>
+        {/* Section Title */}
+        <Text style={activeParkingScreenStyles.sectionTitle}>
+          {activeTab === 'ticket' ? 'Parking Ticket' : 
+           activeTab === 'layout' ? 'Parking Layout' : 
+           'Parking Time'}
+        </Text>
+
+        {/* Navigation Tabs */}
+        <View style={activeParkingScreenStyles.tabsContainer}>
+          <TouchableOpacity
+            style={[
+              activeParkingScreenStyles.tab,
+              activeTab === 'ticket' && activeParkingScreenStyles.activeTab
+            ]}
+            onPress={() => setActiveTab('ticket')}
+          >
+            <Text 
+              style={[
+                activeParkingScreenStyles.tabText,
+                activeTab === 'ticket' && activeParkingScreenStyles.activeTabText
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit={true}
+              minimumFontScale={0.8}
+            >
+              Parking Ticket
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              activeParkingScreenStyles.tab,
+              activeTab === 'layout' && activeParkingScreenStyles.activeTab
+            ]}
+            onPress={() => setActiveTab('layout')}
+          >
+            <Text 
+              style={[
+                activeParkingScreenStyles.tabText,
+                activeTab === 'layout' && activeParkingScreenStyles.activeTabText
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit={true}
+              minimumFontScale={0.8}
+            >
+              Parking Layout
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              activeParkingScreenStyles.tab,
+              activeTab === 'time' && activeParkingScreenStyles.activeTab
+            ]}
+            onPress={() => setActiveTab('time')}
+          >
+            <Text 
+              style={[
+                activeParkingScreenStyles.tabText,
+                activeTab === 'time' && activeParkingScreenStyles.activeTabText
+              ]}
+              numberOfLines={1}
+              adjustsFontSizeToFit={true}
+              minimumFontScale={0.8}
+            >
+              Parking Time
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+
+        {/* Tab Content */}
+        {activeTab === 'ticket' && (
+          <ScrollView 
+            style={activeParkingScreenStyles.ticketContainer}
+            contentContainerStyle={activeParkingScreenStyles.ticketContentContainer}
+            showsVerticalScrollIndicator={true}
+            bounces={true}
+          >
+            {/* QR Code Section - Real QR Code Display */}
+            <View style={activeParkingScreenStyles.qrSection}>
+              <View style={activeParkingScreenStyles.qrContainer}>
+                {(() => {
+                  // Validate and clean qrKey - ensure it's a string, not JSON
+                  let qrKey: string | null = null;
+                  
+                  // Debug logging
+                  console.log('🔍 QR Code Debug - bookingData:', bookingData ? 'exists' : 'null');
+                  console.log('🔍 QR Code Debug - bookingData.qrKey:', bookingData?.qrKey);
+                  
+                  if (bookingData?.qrKey !== null && bookingData?.qrKey !== undefined && bookingData?.qrKey !== '') {
+                    const rawKey = String(bookingData.qrKey).trim();
+                    console.log('🔍 QR Code Debug - rawKey:', rawKey);
+                    
+                    // Check if it's JSON (starts with { or [)
+                    if (rawKey.startsWith('{') || rawKey.startsWith('[')) {
+                      try {
+                        const parsed = JSON.parse(rawKey);
+                        // If it parsed to an object, it's not a valid UUID - skip it
+                        console.log('⚠️ QR Code Debug - qrKey appears to be JSON, rejecting');
+                        qrKey = null;
+                      } catch (e) {
+                        // Parse failed but starts with {, still not valid
+                        console.log('⚠️ QR Code Debug - qrKey parse failed, rejecting');
+                        qrKey = null;
+                      }
+                    } else {
+                      // Not JSON - use it as is (should be UUID string)
+                      qrKey = rawKey;
+                      console.log('✅ QR Code Debug - Valid qrKey found:', qrKey);
+                    }
+                  } else {
+                    console.log('❌ QR Code Debug - No qrKey found in bookingData');
+                  }
+                  
+                  // Only render QRCode if we have a valid qrKey
+                  if (qrKey) {
+                    // Generate QR code data with only qr_key (matches backend implementation)
+                    // IMPORTANT: Only qr_key is included in the QR code for validation
+                    const qrData = {
+                      qr_key: qrKey
+                    };
+                    const qrString = JSON.stringify(qrData);
+                    
+                    return (
+                      <QRCode
+                        value={qrString}
+                        size={(() => {
+                          const smallestDim = Math.min(screenDimensions.width, screenDimensions.height);
+                          // Responsive QR code size based on smallest dimension - Enlarged for better visibility
+                          if (smallestDim < 375) return smallestDim * 0.75;
+                          if (smallestDim < 414) return smallestDim * 0.8;
+                          if (smallestDim < 768) return Math.min(300, smallestDim * 0.75);
+                          if (smallestDim < 1024) return Math.min(350, smallestDim * 0.5);
+                          return Math.min(400, smallestDim * 0.45);
+                        })()}
+                        color="black"
+                        backgroundColor="white"
+                        logoSize={(() => {
+                          const smallestDim = Math.min(screenDimensions.width, screenDimensions.height);
+                          if (smallestDim < 375) return 30;
+                          if (smallestDim < 414) return 35;
+                          if (smallestDim < 768) return 40;
+                          if (smallestDim < 1024) return 50;
+                          return 60;
+                        })()}
+                        logoMargin={2}
+                        logoBorderRadius={15}
+                        quietZone={10}
+                      />
+                    );
+                  } else {
+                    // Show placeholder when qrKey is missing
+                    return (
+                      <View style={activeParkingScreenStyles.qrPlaceholder}>
+                        <Text style={activeParkingScreenStyles.qrPlaceholderEmoji}>📱</Text>
+                        <Text style={activeParkingScreenStyles.qrPlaceholderText}>QR Code</Text>
+                        <Text style={activeParkingScreenStyles.qrPlaceholderSubtext}>
+                          {bookingData ? 'QR key not available. This reservation may not have a qr_key in the database.' : 'Loading...'}
+                        </Text>
+                      </View>
+                    );
+                  }
+                })()}
+              </View>
+              <Text style={activeParkingScreenStyles.qrInstruction}>
+                {!isTimerRunning ? 'Waiting for attendant to start parking session...' : 
+                 'Parking session is active. Attendant will end the session.'}
+              </Text>
+            </View>
+
+            {/* Dashed Separator */}
+            <View style={activeParkingScreenStyles.separator} />
+
+            {/* Parking Details */}
+            <View style={activeParkingScreenStyles.detailsContainer}>
+              <View style={activeParkingScreenStyles.detailsColumn}>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Display Name</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>{bookingData?.displayName || 'N/A'}</Text>
+                </View>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Parking Area</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>{bookingData?.parkingArea?.name || 'N/A'}</Text>
+                </View>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Date</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>
+                    {bookingData?.timestamps?.bookingTime ? new Date(bookingData.timestamps.bookingTime).toLocaleDateString('en-US', {
+                      month: '2-digit',
+                      day: '2-digit',
+                      year: '2-digit'
+                    }) : 'N/A'}
+                  </Text>
+                </View>
+              </View>
+              
+              <View style={activeParkingScreenStyles.detailsColumn}>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Vehicle Detail</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>
+                    {(bookingData?.vehicleDetails?.brand && bookingData?.vehicleDetails?.vehicleType)
+                      ? `${String(bookingData.vehicleDetails.brand)} - ${String(bookingData.vehicleDetails.vehicleType)}`
+                      : 'N/A'}
+                  </Text>
+                </View>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Parking Slot</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>
+                    {(bookingData?.parkingSlot?.spotNumber && bookingData?.parkingSlot?.spotType)
+                      ? `${String(bookingData.parkingSlot.spotNumber)} (${String(bookingData.parkingSlot.spotType)})`
+                      : 'N/A'}
+                  </Text>
+                </View>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Plate Number</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>{bookingData?.vehicleDetails?.plateNumber || 'N/A'}</Text>
+                </View>
+              </View>
+            </View>
+          </ScrollView>
+        )}
+
+        {activeTab === 'layout' && (
+          <View style={activeParkingScreenStyles.layoutContainer}>
+            {isLoadingSvg ? (
+              <View style={activeParkingScreenStyles.emptyStateContainer}>
+                <ActivityIndicator size="large" color={colors.primary} />
+                <Text style={activeParkingScreenStyles.emptyStateMessage}>
+                  Loading parking layout...
+                </Text>
+              </View>
+            ) : svgContent ? (
+              <View style={activeParkingScreenStyles.svgContainer}>
+                <View style={activeParkingScreenStyles.layoutHeader}>
+                  <Text style={activeParkingScreenStyles.layoutTitle}>
+                    {bookingData?.parkingArea?.name || 'Parking Area'} Layout
+                  </Text>
+                  <TouchableOpacity
+                    style={activeParkingScreenStyles.refreshButton}
+                    onPress={() => {
+                      loadSvgContent(true);
+                      if (bookingData?.parkingArea?.id) {
+                        loadSpotStatuses(bookingData.parkingArea.id, true); // Force refresh on manual refresh
+                      }
+                    }}
+                  >
+                    <Ionicons name="refresh" size={16} color="#FFFFFF" />
+                    <Text style={activeParkingScreenStyles.refreshButtonText}> Refresh</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[activeParkingScreenStyles.refreshButton, { backgroundColor: '#FF9500' }]}
+                    onPress={() => {
+                      setScale(1.0); // Reset to show whole map
+                      savedScaleRef.current = 1.0;
+                      // Reset ScrollView zoom with area detection - Handle both nested ScrollViews
+                      if (scrollViewRef.current && verticalScrollViewRef.current) {
+                        const horizontalScrollView = scrollViewRef.current;
+                        const verticalScrollView = verticalScrollViewRef.current;
+                        
+                        // Calculate content dimensions with reset scale
+                        const contentWidth = svgDimensions.width * 1.0 + 10; // No zoom
+                        const contentHeight = svgDimensions.height * 1.0 + 10; // No zoom
+                        
+                        // DETECT PARKING AREA TYPE for different positioning
+                        const parkingAreaName = bookingData?.parkingArea?.name || '';
+                        const isFPAArea = parkingAreaName.toLowerCase().includes('fpa');
+                        const isFUArea = parkingAreaName.toLowerCase().includes('fu');
+                        
+                        let offsetX, offsetY;
+                        
+                        if (isFPAArea) {
+                          // FPA: Center the layout (smaller, needs centering)
+                          const scrollViewLayout = {
+                            width: screenWidth - 20,
+                            height: Math.max(500, Dimensions.get('window').height * 0.5)
+                          };
+                          offsetX = Math.max(0, (contentWidth - scrollViewLayout.width) / 2);
+                          offsetY = Math.max(0, (contentHeight - scrollViewLayout.height) / 2);
+                          console.log('🎯 FPA AREA - Centered positioning on reset');
+                        } else {
+                          // FU Main or others: Start from top-left (larger, needs to show parking area)
+                          offsetX = 0; // Start from left to show parking area
+                          offsetY = 0; // Start from top to show parking area
+                          console.log('🎯 FU MAIN AREA - Top-left positioning on reset');
+                        }
+                        
+                        // Scroll both nested ScrollViews to appropriate position
+                        horizontalScrollView.scrollTo({ x: offsetX, y: 0, animated: true });
+                        verticalScrollView.scrollTo({ x: 0, y: offsetY, animated: true });
+                        console.log('🎯 RESET with NESTED SCROLLVIEWS:', { 
+                          offsetX, 
+                          offsetY, 
+                          contentWidth, 
+                          contentHeight,
+                          screenWidth,
+                          screenHeight: Dimensions.get('window').height,
+                          parkingAreaName,
+                          areaType: isFPAArea ? 'FPA' : isFUArea ? 'FU Main' : 'Other'
+                        });
+                      }
+                    }}
+                  >
+                    <Ionicons name="expand" size={16} color="#FFFFFF" />
+                    <Text style={activeParkingScreenStyles.refreshButtonText}> Reset</Text>
+                  </TouchableOpacity>
+                </View>
+                <View style={activeParkingScreenStyles.mapContainer}>
+                  {/* OUTER ScrollView - Horizontal scrolling */}
+                  <ScrollView 
+                    ref={scrollViewRef}
+                    horizontal={true}
+                    showsHorizontalScrollIndicator={true}
+                    nestedScrollEnabled={true}
+                    style={{ 
+                      width: '100%',
+                      height: '100%',
+                    }}
+                    contentContainerStyle={{ 
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      minHeight: '100%',
+                    }}
+                    scrollEnabled={true}
+                    bounces={true}
+                    alwaysBounceHorizontal={true}
+                    directionalLockEnabled={false}
+                    automaticallyAdjustContentInsets={false}
+                    removeClippedSubviews={false}
+                    contentInset={{ top: 0, left: 0, bottom: 0, right: 0 }}
+                    scrollEventThrottle={16}
+                    keyboardShouldPersistTaps="handled"
+                    overScrollMode="always"
+                    // Show parking area by default with area detection - NESTED SCROLLVIEWS
+                    onContentSizeChange={(contentWidth, contentHeight) => {
+                      // Show parking area when it loads - DETECT AREA TYPE
+                      if (scrollViewRef.current && verticalScrollViewRef.current && contentWidth > 0 && contentHeight > 0) {
+                        const horizontalScrollView = scrollViewRef.current;
+                        const verticalScrollView = verticalScrollViewRef.current;
+                        
+                        // DETECT PARKING AREA TYPE for different centering
+                        const parkingAreaName = bookingData?.parkingArea?.name || '';
+                        const isFPAArea = parkingAreaName.toLowerCase().includes('fpa');
+                        const isFUArea = parkingAreaName.toLowerCase().includes('fu');
+                        
+                        let offsetX, offsetY;
+                        
+                        if (isFPAArea) {
+                          // FPA: Center the layout (smaller, needs centering)
+                          const scrollViewLayout = {
+                            width: screenWidth - 20,
+                            height: Math.max(500, Dimensions.get('window').height * 0.5)
+                          };
+                          offsetX = Math.max(0, (contentWidth - scrollViewLayout.width) / 2);
+                          offsetY = Math.max(0, (contentHeight - scrollViewLayout.height) / 2);
+                          console.log('🎯 FPA AREA - Centered positioning on content change');
+                        } else {
+                          // FU Main or others: Start from top-left (larger, needs to show parking area)
+                          offsetX = 0; // Start from left to show parking area
+                          offsetY = 0; // Start from top to show parking area
+                          console.log('🎯 FU MAIN AREA - Top-left positioning on content change');
+                        }
+                        
+                        // Scroll both nested ScrollViews to appropriate position
+                        horizontalScrollView.scrollTo({ x: offsetX, y: 0, animated: false });
+                        verticalScrollView.scrollTo({ x: 0, y: offsetY, animated: false });
+                        console.log('🎯 PARKING AREA POSITIONING on content change - NESTED SCROLLVIEWS:', { 
+                          offsetX, 
+                          offsetY, 
+                          contentWidth, 
+                          contentHeight,
+                          parkingAreaName,
+                          areaType: isFPAArea ? 'FPA' : isFUArea ? 'FU Main' : 'Other'
+                        });
+                      }
+                    }}
+                    onScroll={(event) => {
+                      // Handle scroll events if needed
+                    }}
+                  >
+                    {/* INNER ScrollView - Vertical scrolling */}
+                    <ScrollView
+                      ref={verticalScrollViewRef}
+                      showsVerticalScrollIndicator={true}
+                      nestedScrollEnabled={true}
+                      style={{ 
+                        width: Math.max(svgDimensions.width * scale + 40, svgDimensions.width + 40),
+                      }}
+                      contentContainerStyle={{ 
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: 20, // Reasonable padding for reasonable SVG
+                        minHeight: Math.max(400, svgDimensions.height + 80),
+                        maxHeight: Math.max(1500, svgDimensions.height + 200), // Reasonable space
+                      }}
+                      scrollEnabled={true}
+                      bounces={true}
+                      alwaysBounceVertical={true}
+                      directionalLockEnabled={false}
+                      automaticallyAdjustContentInsets={false}
+                      removeClippedSubviews={false}
+                      contentInset={{ top: 0, left: 0, bottom: 0, right: 0 }}
+                      scrollEventThrottle={16}
+                      keyboardShouldPersistTaps="handled"
+                      overScrollMode="always"
+                    >
+                      <View style={{
+                        flex: 1,
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        minHeight: '100%',
+                      }}>
+                        <View style={{
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          width: svgDimensions.width,
+                          height: svgDimensions.height,
+                          position: 'relative',
+                        }}
+                        pointerEvents="box-none"
+                        >
+                          <SvgXml
+                            xml={svgContent}
+                            width={svgDimensions.width}
+                            height={svgDimensions.height}
+                            preserveAspectRatio="xMidYMid meet" // Proper scaling without distortion
+                            style={{ 
+                              width: svgDimensions.width,
+                              height: svgDimensions.height,
+                              backgroundColor: 'transparent',
+                            }}
+                          />
+                          {/* Clickable overlay container for spots */}
+                          <View 
+                            style={{
+                              position: 'absolute',
+                              top: 0,
+                              left: 0,
+                              right: 0,
+                              bottom: 0,
+                              pointerEvents: 'box-none',
+                            }}
+                          >
+                            {clickableSpots.map((spot) => {
+                            // DEBUG: Log SVG dimensions and coordinate system
+                            console.log('🔍 SVG Analysis:', {
+                              svgContent: svgContent.substring(0, 200) + '...',
+                              svgDimensions: svgDimensions,
+                              containerDimensions: { width: svgDimensions.width, height: svgDimensions.height }
+                            });
+                            
+                            // Get the actual SVG dimensions from the SVG content
+                            const svgWidthMatch = svgContent.match(/<svg[^>]*width=["']([^"']+)["']/);
+                            const svgHeightMatch = svgContent.match(/<svg[^>]*height=["']([^"']+)["']/);
+                            
+                            console.log('📏 SVG Width/Height Matches:', {
+                              widthMatch: svgWidthMatch,
+                              heightMatch: svgHeightMatch
+                            });
+                            
+                            // Container dimensions (what we pass to SvgXml)
+                            const containerWidth = svgDimensions.width;
+                            const containerHeight = svgDimensions.height;
+                            
+                            // Extract viewBox from SVG - this is the coordinate system
+                            const viewBoxMatch = svgContent.match(/viewBox=["']([^"']+)["']/);
+                            let viewBoxX = 0;
+                            let viewBoxY = 0;
+                            let viewBoxWidth = 1294; // Updated for FU Main
+                            let viewBoxHeight = 358; // Updated for FU Main
+                            if (viewBoxMatch) {
+                              const parts = viewBoxMatch[1].trim().split(/[\s,]+/).filter(p => p).map(Number);
+                              if (parts.length >= 4) {
+                                viewBoxX = parts[0];
+                                viewBoxY = parts[1];
+                                viewBoxWidth = parts[2];
+                                viewBoxHeight = parts[3];
+                              }
+                            }
+                            
+                            console.log('📐 Coordinate System Analysis:', {
+                              viewBoxMatch: viewBoxMatch,
+                              viewBox: { x: viewBoxX, y: viewBoxY, width: viewBoxWidth, height: viewBoxHeight },
+                              container: { width: containerWidth, height: containerHeight },
+                              svgIntrinsic: { 
+                                width: svgWidthMatch ? svgWidthMatch[1] : 'not found',
+                                height: svgHeightMatch ? svgHeightMatch[1] : 'not found'
+                              }
+                            });
+                            
+                            // Get actual SVG width/height if specified (for aspect ratio)
+                            let svgIntrinsicWidth = viewBoxWidth;
+                            let svgIntrinsicHeight = viewBoxHeight;
+                            if (svgWidthMatch && svgHeightMatch) {
+                              const w = parseFloat(svgWidthMatch[1]);
+                              const h = parseFloat(svgHeightMatch[1]);
+                              if (!isNaN(w) && !isNaN(h) && w > 0 && h > 0) {
+                                svgIntrinsicWidth = w;
+                                svgIntrinsicHeight = h;
+                              }
+                            }
+                            
+                            // Calculate aspect ratios
+                            const viewBoxAspectRatio = viewBoxWidth / viewBoxHeight;
+                            const containerAspectRatio = containerWidth / containerHeight;
+                            
+                            // With preserveAspectRatio="xMidYMid meet", calculate actual rendered size
+                            let renderedWidth = containerWidth;
+                            let renderedHeight = containerHeight;
+                            
+                            if (viewBoxAspectRatio > containerAspectRatio) {
+                              // ViewBox is wider - fit to width
+                              renderedWidth = containerWidth;
+                              renderedHeight = containerWidth / viewBoxAspectRatio;
+                            } else {
+                              // ViewBox is taller - fit to height
+                              renderedWidth = containerHeight * viewBoxAspectRatio;
+                              renderedHeight = containerHeight;
+                            }
+                            
+                            // Calculate centering offset (xMidYMid centers the content)
+                            const offsetX = (containerWidth - renderedWidth) / 2;
+                            const offsetY = (containerHeight - renderedHeight) / 2;
+                            
+                            // Calculate scale factors (viewBox units to rendered pixels)
+                            const scaleX = renderedWidth / viewBoxWidth;
+                            const scaleY = renderedHeight / viewBoxHeight;
+                            
+                            // Convert spot coordinates from viewBox space to rendered pixel space
+                            // Adjust for viewBox origin
+                            const spotXInViewBox = spot.x - viewBoxX;
+                            const spotYInViewBox = spot.y - viewBoxY;
+                            
+                            console.log('🎯 Spot Coordinate Conversion:', {
+                              spotId: spot.id,
+                              originalCoords: { x: spot.x, y: spot.y, width: spot.width, height: spot.height },
+                              viewBoxAdjusted: { x: spotXInViewBox, y: spotYInViewBox },
+                              scaleFactors: { x: scaleX, y: scaleY }
+                            });
+                            
+                            // Scale to rendered pixels
+                            const pixelX = spotXInViewBox * scaleX;
+                            const pixelY = spotYInViewBox * scaleY;
+                            
+                            // Add centering offset
+                            const finalX = offsetX + pixelX;
+                            const finalY = offsetY + pixelY;
+                            
+                            console.log('📍 Final Position Calculation:', {
+                              spotId: spot.id,
+                              pixelCoords: { x: pixelX, y: pixelY },
+                              centeringOffset: { x: offsetX, y: offsetY },
+                              finalPosition: { x: finalX, y: finalY },
+                              renderedSize: { width: renderedWidth, height: renderedHeight }
+                            });
+                            
+                            // Scale dimensions to rendered pixels
+                            const pixelWidth = spot.width * scaleX;
+                            const pixelHeight = spot.height * scaleY;
+                            
+                            // Final coordinates - exact fit to SVG spot with fine-tuning alignment
+                            const left = finalX - 2; // Small adjustment for perfect alignment
+                            const top = finalY - 2;  // Small adjustment for perfect alignment
+                            const width = pixelWidth + 4;  // Slightly larger for better touch area
+                            const height = pixelHeight + 4; // Slightly larger for better touch area
+                            
+                            // Verify dimensions are valid
+                            if (width <= 0 || height <= 0 || isNaN(width) || isNaN(height) || isNaN(left) || isNaN(top)) {
+                              if (__DEV__) {
+                                console.warn('⚠️ Invalid spot dimensions:', { spot: spot.id, left, top, width, height });
+                              }
+                              return null;
+                            }
+                            
+                            // Debug logging for first few spots and current spot
+                            if (__DEV__ && (clickableSpots.indexOf(spot) < 3 || spot.spotNumber === bookingData?.parkingSlot?.spotNumber)) {
+                              console.log('🎯 FU Main Spot positioning:', {
+                                spotId: spot.id,
+                                spotNumber: spot.spotNumber,
+                                section: (spot as any).section,
+                                svgCoords: { x: spot.x, y: spot.y, width: spot.width, height: spot.height },
+                                viewBox: { x: viewBoxX, y: viewBoxY, width: viewBoxWidth, height: viewBoxHeight },
+                                container: { width: containerWidth, height: containerHeight },
+                                rendered: { width: renderedWidth, height: renderedHeight },
+                                scale: { x: scaleX, y: scaleY },
+                                finalCoords: { left: finalX, top: finalY, width: pixelWidth, height: pixelHeight },
+                                adjustedCoords: { left, top, width, height },
+                                alignment: { offsetX: -2, offsetY: -2, sizeOffset: 4 },
+                                parentScale: scale,
+                                isParkingSlot: !!(spot as any).section,
+                              });
+                            }
+                            
+                            // Get spot status from backend (match by spot ID first, then spot_number)
+                            // Try multiple matching strategies for flexibility like FPA
+                            let spotStatus = spotStatuses.get(spot.id || '') || spotStatuses.get(spot.spotNumber || '');
+                            
+                            // Debug logging for status matching
+                            if (__DEV__ && (clickableSpots.indexOf(spot) < 3 || spot.spotNumber === bookingData?.parkingSlot?.spotNumber)) {
+                              console.log('🔍 FU Main Status matching:', {
+                                spotId: spot.id,
+                                spotNumber: spot.spotNumber,
+                                directMatch: !!spotStatuses.get(spot.id || ''),
+                                numberMatch: !!spotStatuses.get(spot.spotNumber || ''),
+                                availableKeys: Array.from(spotStatuses.keys()).slice(0, 10),
+                                foundStatus: spotStatus
+                              });
+                            }
+                            
+                            // If still not found, try matching without floor prefix
+                            if (!spotStatus && spot.id) {
+                              const idWithoutFloor = spot.id.replace(/^F\d+-/i, ''); // Remove "F2-" prefix
+                              spotStatus = spotStatuses.get(idWithoutFloor);
+                              
+                              if (__DEV__ && (clickableSpots.indexOf(spot) < 3)) {
+                                console.log('🔍 Trying without floor prefix:', {
+                                  originalId: spot.id,
+                                  idWithoutFloor: idWithoutFloor,
+                                  found: !!spotStatus
+                                });
+                              }
+                            }
+                            
+                            // Also try matching by local slot number for FU Main
+                            if (!spotStatus && (spot as any).localSlot) {
+                              const localSlot = (spot as any).localSlot;
+                              spotStatus = spotStatuses.get(localSlot.toString());
+                              
+                              if (__DEV__ && (clickableSpots.indexOf(spot) < 3)) {
+                                console.log('🔍 Trying local slot:', {
+                                  localSlot: localSlot,
+                                  found: !!spotStatus
+                                });
+                              }
+                            }
+                            
+                            // Get spot status for regular spots, but capacity sections should always be available
+                            let spotStatusValue = spotStatus?.status || 'unknown';
+                            let isUserBooked = spotStatus?.is_user_booked === true || (typeof spotStatus?.is_user_booked === 'number' && spotStatus.is_user_booked === 1);
+                            
+                            // Check if this is a capacity section
+                            const isCapacitySection = spot.id && spot.id.startsWith('section-');
+                            
+                            // For capacity sections, check if section is unavailable or has reservations
+                            if (isCapacitySection) {
+                              const sectionName = spot.spotNumber || '';
+                              const sectionData = capacitySections.find(section => 
+                                section.sectionName.toLowerCase() === sectionName.toLowerCase()
+                              );
+                              
+                              if (sectionData) {
+                                // Check if section has reservations - if so, mark as unavailable
+                                if (sectionData.activeReservations > 0) {
+                                  spotStatusValue = 'unavailable';
+                                  console.log('🎯 Capacity section has reservations, marking as unavailable:', spot.id, `reservations: ${sectionData.activeReservations}`);
+                                } else {
+                                  spotStatusValue = 'available';
+                                  console.log('🎯 Capacity section has no reservations, marking as available:', spot.id);
+                                }
+                              } else {
+                                spotStatusValue = 'available'; // Default to available if no data
+                                console.log('🎯 No capacity data for section, defaulting to available:', spot.id);
+                              }
+                            }
+                            
+                            // Additional check: If this is a capacity section, check if user's current booking is in this section
+                            let isUserBookedInSection = false;
+                            if (isCapacitySection && bookingData?.parkingSlot) {
+                              const userSectionName = bookingData.parkingSlot.sectionName || '';
+                              const currentSectionName = spot.spotNumber || '';
+                              isUserBookedInSection = userSectionName.toLowerCase() === currentSectionName.toLowerCase();
+                              
+                              if (isUserBookedInSection) {
+                                console.log('🔵 User booked in capacity section:', {
+                                  userSection: userSectionName,
+                                  currentSection: currentSectionName,
+                                  userSpotId: bookingData.parkingSlot.spotId,
+                                  bookingStatus: bookingData.bookingStatus
+                                });
+                              }
+                            }
+                            
+                            // Final user booking check (combines regular spot and capacity section logic)
+                            const finalIsUserBooked = isUserBooked || isUserBookedInSection;
+                            
+                            // Get capacity data from database for color coding
+                            let capacityUtilization = 0;
+                            if (isCapacitySection) {
+                              const sectionName = spot.spotNumber || '';
+                              console.log(`🔍 Looking for capacity section: "${sectionName}" in capacitySections:`, capacitySections);
+                              const sectionData = capacitySections.find(section => 
+                                section.sectionName.toLowerCase() === sectionName.toLowerCase()
+                              );
+                              console.log(`🔍 Found section data for "${sectionName}":`, sectionData);
+                              if (sectionData) {
+                                // Calculate utilization percentage
+                                capacityUtilization = ((sectionData.totalCapacity - sectionData.availableCapacity) / sectionData.totalCapacity) * 100;
+                                console.log(`🎯 Capacity utilization for "${sectionName}": ${capacityUtilization.toFixed(1)}%`);
+                              } else {
+                                console.log(`⚠️ No capacity data found for section "${sectionName}"`);
+                              }
+                            }
+                            
+                            // Determine color based on status and spot type
+                            // Blue = Current user's booked spot (highest priority - overrides everything)
+                            // Dynamic colors for capacity sections based on utilization (only if not user's spot)
+                            // Otherwise, use status-based colors (yellow for reserved, red for occupied, green for available)
+                            let backgroundColor = 'rgba(200, 200, 200, 0.05)'; // Very light gray for unknown
+                            let borderColor = 'rgba(200, 200, 200, 0.3)';
+                            
+                            // HIGHEST PRIORITY: If current user has booked this spot, show it in blue (regardless of status or capacity)
+                            if (finalIsUserBooked) {
+                              backgroundColor = 'rgba(0, 122, 255, 0.15)'; // Light blue with transparency
+                              borderColor = 'rgba(0, 122, 255, 0.6)'; // Blue border
+                              console.log('🔵 User spot detected:', spot.id, 'showing blue regardless of capacity');
+                            } else if (isCapacitySection) {
+                              // Dynamic color coding based on capacity utilization (only if not user's spot)
+                              // But show gray if section has reservations (unavailable)
+                              if (spotStatusValue === 'unavailable') {
+                                // Section has reservations - show gray like attendant screen
+                                backgroundColor = 'rgba(142, 142, 147, 0.1)'; // Light gray
+                                borderColor = 'rgba(142, 142, 147, 0.5)'; // Gray border
+                                console.log('🔴 Capacity section unavailable due to reservations:', spot.id);
+                              } else if (capacityUtilization >= 95) {
+                                // 95%+ full - RED
+                                backgroundColor = 'rgba(255, 59, 48, 0.2)'; // Light red
+                                borderColor = 'rgba(255, 59, 48, 0.8)'; // Red border
+                              } else if (capacityUtilization >= 50) {
+                                // 50%+ full - ORANGE  
+                                backgroundColor = 'rgba(255, 149, 0, 0.2)'; // Light orange
+                                borderColor = 'rgba(255, 149, 0, 0.8)'; // Orange border
+                              } else if (capacityUtilization <= 5) {
+                                // 5% or less full - GREEN (mostly available)
+                                backgroundColor = 'rgba(52, 199, 89, 0.2)'; // Light green
+                                borderColor = 'rgba(52, 199, 89, 0.8)'; // Green border
+                              } else {
+                                // 6%-49% full - LIGHT ORANGE (moderate utilization)
+                                backgroundColor = 'rgba(255, 204, 0, 0.15)'; // Light yellow
+                                borderColor = 'rgba(255, 204, 0, 0.6)'; // Yellow border
+                              }
+                              console.log('🎯 Capacity section color based on utilization:', spot.id, `${capacityUtilization.toFixed(1)}%`);
+                            } else {
+                              // Otherwise, use status-based colors for spots booked by others or available spots
+                              switch (spotStatusValue) {
+                                case 'available':
+                                  backgroundColor = 'rgba(52, 199, 89, 0.1)'; // Light green
+                                  borderColor = 'rgba(52, 199, 89, 0.5)';
+                                  break;
+                                case 'occupied':
+                                  backgroundColor = 'rgba(255, 59, 48, 0.1)'; // Light red
+                                  borderColor = 'rgba(255, 59, 48, 0.5)';
+                                  break;
+                                case 'reserved':
+                                  backgroundColor = 'rgba(255, 204, 0, 0.1)'; // Light yellow
+                                  borderColor = 'rgba(255, 204, 0, 0.5)';
+                                  break;
+                                case 'unavailable':
+                                  backgroundColor = 'rgba(142, 142, 147, 0.1)'; // Light gray
+                                  borderColor = 'rgba(142, 142, 147, 0.5)';
+                                  break;
+                                default:
+                                  backgroundColor = 'rgba(200, 200, 200, 0.05)'; // Very light gray
+                                  borderColor = 'rgba(200, 200, 200, 0.3)';
+                              }
+                            }
+                            
+                            // FINAL SAFETY CHECK: Only render touchables for legitimate parking spots
+                            // This prevents any remaining invalid elements from becoming touchable
+                            const isLegitimateFinalSpot = 
+                              spot.id && 
+                              (spot.id.includes('FPA-') || spot.id.includes('S-') || spot.id.includes('spot') || spot.id.includes('parking') || spot.id.includes('section-')) &&
+                              spot.width >= 20 && 
+                              spot.height >= 20 &&
+                              !isNaN(spot.x) && 
+                              !isNaN(spot.y);
+                            
+                            // For capacity sections, allow more flexible coordinates (they can be outside main area)
+                            const validCoordinates = isCapacitySection ? 
+                              (spot.x >= -50 && spot.y >= -50 && spot.x <= 1500 && spot.y <= 500) : // Allow negative for sections
+                              (spot.x >= 0 && spot.y >= 0 && spot.x <= 1500 && spot.y <= 500); // Strict for parking spots
+                            
+                            if (!validCoordinates) {
+                              console.log('🚫 FINAL SAFETY CHECK: Skipping invalid coordinates:', {
+                                id: spot.id,
+                                x: spot.x,
+                                y: spot.y,
+                                isCapacitySection,
+                                reason: isCapacitySection ? 'section coordinates out of extended bounds' : 'spot coordinates out of bounds'
+                              });
+                              return null;
+                            }
+                            
+                            // Additional check: if it's a spot (not section), it must have a spotNumber
+                            const isActualSpot = !spot.id.includes('section-');
+                            if (isActualSpot && !spot.spotNumber) {
+                              console.log('🚫 FINAL SAFETY CHECK: Skipping spot without spotNumber:', {
+                                id: spot.id,
+                                spotNumber: spot.spotNumber
+                              });
+                              return null;
+                            }
+                            
+                            // Debug logging for sections
+                            if (spot.id.includes('section-')) {
+                              console.log('🔍 Processing section in final check:', {
+                                id: spot.id,
+                                spotNumber: spot.spotNumber,
+                                x: spot.x,
+                                y: spot.y,
+                                width: spot.width,
+                                height: spot.height,
+                                isUserBooked: isUserBooked,
+                                isUserBookedInSection: isUserBookedInSection,
+                                finalIsUserBooked: finalIsUserBooked,
+                                capacityUtilization: `${capacityUtilization.toFixed(1)}%`,
+                                finalColor: finalIsUserBooked ? 'BLUE (User Spot)' : 
+                                          capacityUtilization >= 95 ? 'RED (95%+ Full)' :
+                                          capacityUtilization >= 50 ? 'ORANGE (50%+ Full)' :
+                                          capacityUtilization <= 5 ? 'GREEN (5% or less Full)' : 'YELLOW (Moderate)',
+                                sectionData: capacitySections.find(section => 
+                                  section.sectionName.toLowerCase() === (spot.spotNumber || '').toLowerCase()
+                                )
+                              });
+                            }
+                            
+                            if (!isLegitimateFinalSpot) {
+                              console.log('🚫 FINAL SAFETY CHECK: Skipping invalid touchable spot:', {
+                                id: spot.id,
+                                spotNumber: spot.spotNumber,
+                                x: spot.x,
+                                y: spot.y,
+                                width: spot.width,
+                                height: spot.height
+                              });
+                              return null;
+                            }
+                            
+                            return (
+                              <TouchableOpacity
+                                key={`spot-${spot.id}-${spot.spotNumber || 'no-number'}`}
+                                style={{
+                                  position: 'absolute',
+                                  left: left || 0,
+                                  top: top || 0,
+                                  width: width || 50,
+                                  height: height || 50,
+                                  backgroundColor: backgroundColor || '#34C759',
+                                  borderWidth: finalIsUserBooked ? 2 : (isCapacitySection ? 2 : 1),
+                                  borderColor: borderColor || '#34C759',
+                                  borderRadius: isCapacitySection ? 4 : 3,
+                                  zIndex: 10,
+                                }}
+                                onPress={() => {
+                                  console.log('📍 FU Main Spot tapped:', spot.spotNumber || spot.id, 'Status:', spotStatusValue);
+                                  setSelectedSpot({
+                                    ...spot,
+                                    isCurrentSpot: finalIsUserBooked,
+                                    status: spotStatusValue,
+                                    spotData: spotStatus
+                                  });
+                                  setShowSpotModal(true);
+                                }}
+                                activeOpacity={0.7}
+                                delayPressIn={0}
+                                delayPressOut={0}
+                              >
+                                {/* Show capacity text for capacity sections */}
+                                {isCapacitySection && (
+                                  <View style={{
+                                    position: 'absolute',
+                                    top: 0,
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 0,
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }}>
+                                    <Text style={{
+                                      fontSize: Math.max(8, Math.min((width || 50), (height || 50)) * 0.25), // Responsive font size with minimum
+                                      fontWeight: 'bold',
+                                      color: '#FFFFFF',
+                                      textAlign: 'center',
+                                      textShadowColor: 'rgba(0, 0, 0, 0.7)',
+                                      textShadowOffset: { width: 1, height: 1 },
+                                      textShadowRadius: 2,
+                                    }}>
+                                      {(() => {
+                                        const sectionName = spot.spotNumber || '';
+                                        const sectionData = capacitySections.find(section => 
+                                          section.sectionName.toLowerCase() === sectionName.toLowerCase()
+                                        );
+                                        
+                                        if (sectionData) {
+                                          return `${String(sectionData.availableCapacity)}/${String(sectionData.totalCapacity)}`;
+                                        } else {
+                                          return String(sectionName || 'N/A');
+                                        }
+                                      })()}
+                                    </Text>
+                                  </View>
+                                )}
+                              </TouchableOpacity>
+                            );
+                            })}
+                          </View>
+                    </View>
+                    </View>
+                    </ScrollView> {/* Close INNER vertical ScrollView */}
+                  </ScrollView> {/* Close OUTER horizontal ScrollView */}
+                </View>
+              </View>
+            ) : (
+              <View style={activeParkingScreenStyles.emptyStateContainer}>
+                <Text style={activeParkingScreenStyles.emptyStateTitle}>🚧 No Layout Available</Text>
+                <Text style={activeParkingScreenStyles.emptyStateMessage}>
+                  No parking layout is available for this area yet.
+                </Text>
+                <Text style={activeParkingScreenStyles.emptyStateSubMessage}>
+                  The layout will be displayed here once it's configured for this parking area.
+                </Text>
+                <TouchableOpacity
+                  style={activeParkingScreenStyles.refreshButton}
+                  onPress={() => loadSvgContent(true)}
+                >
+                  <Ionicons name="refresh" size={16} color="#FFFFFF" />
+                  <Text style={activeParkingScreenStyles.refreshButtonText}> Refresh</Text>
+                </TouchableOpacity>
+              </View>
+            )}
+          </View>
+        )}
+
+        {/* Legend - Inside the svgContainer */}
+        {activeTab === 'layout' && svgContent && (
+          <View style={activeParkingScreenStyles.legendContainer}>
+            <Text style={activeParkingScreenStyles.legendTitle}>Legend</Text>
+            <View style={activeParkingScreenStyles.legendItems}>
+              <View style={activeParkingScreenStyles.legendItem}>
+                <View style={[activeParkingScreenStyles.legendColor, { backgroundColor: 'rgba(52, 199, 89, 0.3)', borderColor: '#34C759' }]} />
+                <Text style={activeParkingScreenStyles.legendText}>Available</Text>
+              </View>
+              
+              <View style={activeParkingScreenStyles.legendItem}>
+                <View style={{
+                  width: getResponsiveSize(16),
+                  height: getResponsiveSize(16),
+                  backgroundColor: 'rgba(0, 122, 255, 0.1)',
+                  borderWidth: 2,
+                  borderColor: 'rgba(0, 122, 255, 0.8)',
+                  borderRadius: getResponsiveSize(3),
+                }} />
+                <Text style={{
+                  fontSize: getResponsiveFontSize(11),
+                  color: colors.textSecondary || '#666666',
+                  marginLeft: getResponsiveMargin(6),
+                }}>Your Spot</Text>
+              </View>
+
+                  <View style={activeParkingScreenStyles.legendItem}>
+                <View style={{
+                  width: getResponsiveSize(16),
+                  height: getResponsiveSize(16),
+                  backgroundColor: 'rgba(255, 149, 0, 0.15)',
+                  borderWidth: 2,
+                  borderColor: 'rgba(255, 149, 0, 0.7)',
+                  borderRadius: getResponsiveSize(4),
+                }} />
+                <Text style={{
+                  fontSize: getResponsiveFontSize(11),
+                  color: colors.textSecondary || '#666666',
+                  marginLeft: getResponsiveMargin(6),
+                }}>Section</Text>
+              </View>
+
+              <View style={activeParkingScreenStyles.legendItem}>
+                    <View style={{
+                      width: getResponsiveSize(16),
+                      height: getResponsiveSize(16),
+                      backgroundColor: 'rgba(52, 199, 89, 0.2)',
+                      borderWidth: 1,
+                      borderColor: 'rgba(52, 199, 89, 0.6)',
+                      borderRadius: getResponsiveSize(3),
+                      justifyContent: 'center',
+                      alignItems: 'center',
+                    }}>
+                      <Text style={{
+                        fontSize: getResponsiveFontSize(10),
+                        color: 'rgba(52, 199, 89, 0.8)',
+                        fontWeight: 'bold',
+                      }}>↓</Text>
+                    </View>
+                    <Text style={{
+                      fontSize: getResponsiveFontSize(11),
+                      color: colors.textSecondary || '#666666',
+                      marginLeft: getResponsiveMargin(6),
+                    }}>Entry</Text>
+              </View>
+
+              <View style={activeParkingScreenStyles.legendItem}>
+                <View style={{
+                  width: getResponsiveSize(16),
+                  height: getResponsiveSize(16),
+                  backgroundColor: 'rgba(255, 59, 48, 0.2)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(255, 59, 48, 0.6)',
+                  borderRadius: getResponsiveSize(3),
+                  justifyContent: 'center',
+                  alignItems: 'center',
+                }}>
+                  <Text style={{
+                    fontSize: getResponsiveFontSize(10),
+                    color: 'rgba(255, 59, 48, 0.8)',
+                    fontWeight: 'bold',
+                  }}>↑</Text>
+                </View>
+                <Text style={{
+                  fontSize: getResponsiveFontSize(11),
+                  color: colors.textSecondary || '#666666',
+                  marginLeft: getResponsiveMargin(6),
+                }}>Exit</Text>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {activeTab === 'time' && (
+              <View style={activeParkingScreenStyles.timeContainer}>
+                {/* ... (rest of the code remains the same) */}
+            {/* Circular Timer */}
+            <View style={activeParkingScreenStyles.timerSection}>
+              <View style={activeParkingScreenStyles.timerContainer}>
+                <View style={activeParkingScreenStyles.timerCircle}>
+                  <Animated.View 
+                    style={[
+                      activeParkingScreenStyles.timerProgress,
+                      {
+                        transform: [{
+                          rotate: progressAnim.interpolate({
+                            inputRange: [0, 1],
+                            outputRange: ['-90deg', '270deg'], // Start from top, go clockwise
+                          })
+                        }]
+                      }
+                    ]} 
+                  />
+                  <View style={activeParkingScreenStyles.timerContent}>
+                    <Text style={activeParkingScreenStyles.timerText}>
+                      {parkingEndTime ? 
+                        formatTime(Math.floor((parkingEndTime - (parkingStartTime.current || 0)) / 1000)) : 
+                        formatTime(elapsedTime)
+                      }
+                    </Text>
+                    <View style={activeParkingScreenStyles.timerLabels}>
+                      <Text style={activeParkingScreenStyles.timerLabel}>hour</Text>
+                      <Text style={activeParkingScreenStyles.timerLabel}>min</Text>
+                      <Text style={activeParkingScreenStyles.timerLabel}>sec</Text>
+                    </View>
+                  </View>
+                </View>
+              </View>
+            </View>
+
+            {/* Parking Details Card */}
+            <View style={activeParkingScreenStyles.parkingDetailsCard}>
+              <View style={activeParkingScreenStyles.detailsColumn}>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Vehicle</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>
+                    {bookingData.vehicleDetails.brand} - {bookingData.vehicleDetails.vehicleType}
+                  </Text>
+                </View>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Parking Area</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>{bookingData.parkingArea.name}</Text>
+                </View>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Date</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>
+                    {new Date(bookingData.timestamps.bookingTime).toLocaleDateString('en-US', {
+                      month: '2-digit',
+                      day: '2-digit',
+                      year: '2-digit'
+                    })}
+                  </Text>
+                </View>
+              </View>
+              
+              <View style={activeParkingScreenStyles.detailsColumn}>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Plate Number</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>{bookingData.vehicleDetails.plateNumber}</Text>
+                </View>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Parking Spot</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>
+                    {bookingData.parkingSlot.spotNumber} ({bookingData.parkingSlot.spotType})
+                  </Text>
+                </View>
+                <View style={activeParkingScreenStyles.detailRow}>
+                  <Text style={activeParkingScreenStyles.detailLabel}>Partial Amount</Text>
+                  <Text style={activeParkingScreenStyles.detailValue}>--</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+        )}
+
+        {/* Add to Favorites Button */}
+        {activeTab === 'ticket' && (
+          <TouchableOpacity style={activeParkingScreenStyles.favoritesButton} onPress={handleAddToFavorites}>
+            <SvgXml 
+              xml={`<svg width="20" height="20" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M10 18.35L8.55 17.03C3.4 12.36 0 9.28 0 5.5C0 2.42 2.42 0 5.5 0C7.24 0 8.91 0.81 10 2.09C11.09 0.81 12.76 0 14.5 0C17.58 0 20 2.42 20 5.5C20 9.28 16.6 12.36 11.45 17.04L10 18.35Z" fill="white"/>
+<path d="M6 8L8 10L14 4" stroke="#8A0000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>`}
+              width={20}
+              height={20}
+            />
+            <Text style={activeParkingScreenStyles.favoritesText}>Add to Favorites</Text>
+          </TouchableOpacity>
+        )}
+
+
+
+        {/* Test Modal */}
+        <Modal
+          visible={showTestModal}
+          transparent={true}
+          animationType="fade"
+          onRequestClose={() => setShowTestModal(false)}
+        >
+          <View style={activeParkingScreenStyles.spotOverlay}>
+            <View style={activeParkingScreenStyles.spotModalContent}>
+              <Text style={activeParkingScreenStyles.spotModalTitle}>🧪 Test Options</Text>
+              <Text style={activeParkingScreenStyles.spotModalTitle}>
+                This screen displays parking session status. The attendant will scan your QR code to start and end the session.
+              </Text>
+              
+              <TouchableOpacity 
+                style={activeParkingScreenStyles.spotModalCloseButton}
+                onPress={() => setShowTestModal(false)}
+              >
+                <Text style={activeParkingScreenStyles.spotModalCloseText}>Close</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+
+        {/* Spot Details Modal */}
+        <Modal
+          visible={showSpotModal}
+          transparent={true}
+          animationType="fade"
+          onRequestClose={() => setShowSpotModal(false)}
+        >
+          <View style={activeParkingScreenStyles.modalOverlay}>
+            <View style={activeParkingScreenStyles.spotModalContent}>
+              {selectedSpot && (
+                <>
+                  <Text style={activeParkingScreenStyles.spotModalTitle}>
+                    {selectedSpot.spotNumber ? `Spot ${selectedSpot.spotNumber}` : 'Parking Spot'}
+                    {selectedSpot.isCurrentSpot && <Text> (Your Spot)</Text>}
+                  </Text>
+                  
+                  {/* Enhanced Content for Capacity Sections */}
+                  {selectedSpot.id && selectedSpot.id.startsWith('section-') ? (
+                    <View style={activeParkingScreenStyles.spotModalInfo}>
+                      {/* Section Header */}
+                      <View style={activeParkingScreenStyles.spotModalRow}>
+                        <Text style={activeParkingScreenStyles.spotModalLabel}>Section:</Text>
+                        <Text style={activeParkingScreenStyles.spotModalValue}>
+                          {selectedSpot.spotNumber || 'Unknown'}
+                        </Text>
+                      </View>
+                      
+                      <View style={activeParkingScreenStyles.spotModalRow}>
+                        <Text style={activeParkingScreenStyles.spotModalLabel}>Vehicle Type:</Text>
+                        <Text style={activeParkingScreenStyles.spotModalValue}>
+                          Motorcycle
+                        </Text>
+                      </View>
+                      
+                      {/* Progress Bar Section */}
+                      {(() => {
+                        const detailedData = getDetailedSectionData(selectedSpot.spotNumber || '');
+                        if (!detailedData) return null;
+                        
+                        const { reservedCount, occupiedCount, availableCount, totalSpots, utilizationRate } = detailedData;
+                        
+                        return (
+                          <View style={{ marginTop: 16 }}>
+                            <Text style={activeParkingScreenStyles.spotModalLabel}>Capacity Overview:</Text>
+                            
+                            {/* Progress Bar */}
+                            <View style={{
+                              height: 24,
+                              backgroundColor: '#E5E7EB',
+                              borderRadius: 12,
+                              overflow: 'hidden',
+                              marginTop: 8,
+                              flexDirection: 'row',
+                            }}>
+                              {/* Reserved (Yellow) */}
+                              <View style={{
+                                width: `${(reservedCount / totalSpots) * 100}%`,
+                                backgroundColor: '#FFCC00',
+                                height: '100%',
+                              }} />
+                              {/* Occupied (Red) */}
+                              <View style={{
+                                width: `${(occupiedCount / totalSpots) * 100}%`,
+                                backgroundColor: '#FF3B30',
+                                height: '100%',
+                              }} />
+                              {/* Available (Green) */}
+                              <View style={{
+                                width: `${(availableCount / totalSpots) * 100}%`,
+                                backgroundColor: '#34C759',
+                                height: '100%',
+                              }} />
+                            </View>
+                            
+                            {/* Legend */}
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 8 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                                <View style={{ width: 12, height: 12, backgroundColor: '#34C759', borderRadius: 2, marginRight: 4 }} />
+                                <Text style={{ fontSize: 12, color: '#666' }}>Available: {availableCount}</Text>
+                              </View>
+                              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                                <View style={{ width: 12, height: 12, backgroundColor: '#FFCC00', borderRadius: 2, marginRight: 4 }} />
+                                <Text style={{ fontSize: 12, color: '#666' }}>Reserved: {reservedCount}</Text>
+                              </View>
+                              <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                                <View style={{ width: 12, height: 12, backgroundColor: '#FF3B30', borderRadius: 2, marginRight: 4 }} />
+                                <Text style={{ fontSize: 12, color: '#666' }}>Occupied: {occupiedCount}</Text>
+                              </View>
+                            </View>
+                            
+                            {/* Statistics */}
+                            <View style={{ marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: '#E5E7EB' }}>
+                              <View style={activeParkingScreenStyles.spotModalRow}>
+                                <Text style={activeParkingScreenStyles.spotModalLabel}>Total Capacity:</Text>
+                                <Text style={activeParkingScreenStyles.spotModalValue}>
+                                  {totalSpots} spots
+                                </Text>
+                              </View>
+                              
+                              <View style={activeParkingScreenStyles.spotModalRow}>
+                                <Text style={activeParkingScreenStyles.spotModalLabel}>Available:</Text>
+                                <Text style={[activeParkingScreenStyles.spotModalValue, { color: '#34C759' }]}>
+                                  {availableCount} ({Math.round((availableCount / totalSpots) * 100)}%)
+                                </Text>
+                              </View>
+                              
+                              <View style={activeParkingScreenStyles.spotModalRow}>
+                                <Text style={activeParkingScreenStyles.spotModalLabel}>Utilization:</Text>
+                                <Text style={[
+                                  activeParkingScreenStyles.spotModalValue,
+                                  {
+                                    color: utilizationRate >= 95 ? '#FF3B30' :
+                                           utilizationRate >= 50 ? '#FF9500' :
+                                           utilizationRate <= 5 ? '#34C759' : '#FFCC00'
+                                  }
+                                ]}>
+                                  {Math.round(utilizationRate)}% {utilizationRate >= 95 ? '(Nearly Full)' : utilizationRate >= 50 ? '(Moderate)' : utilizationRate <= 5 ? '(Available)' : '(Normal)'}
+                                </Text>
+                              </View>
+                            </View>
+                          </View>
+                        );
+                      })()}
+                      
+                      {selectedSpot.isCurrentSpot && (
+                        <View style={[activeParkingScreenStyles.spotModalRow, { marginTop: 12 }]}>
+                          <Text style={[activeParkingScreenStyles.spotModalValue, { color: '#007AFF', fontWeight: 'bold' }]}>
+                            ✓ You have a booking in this section
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  ) : (
+                    /* Regular Spot Content */
+                    <View style={activeParkingScreenStyles.spotModalInfo}>
+                      {selectedSpot.spotNumber && (
+                        <View style={activeParkingScreenStyles.spotModalRow}>
+                          <Text style={activeParkingScreenStyles.spotModalLabel}>Spot Number:</Text>
+                          <Text style={activeParkingScreenStyles.spotModalValue}>
+                            {selectedSpot.spotNumber}
+                          </Text>
+                        </View>
+                      )}
+                      
+                      {selectedSpot.spotId && (
+                        <View style={activeParkingScreenStyles.spotModalRow}>
+                          <Text style={activeParkingScreenStyles.spotModalLabel}>Spot ID:</Text>
+                          <Text style={activeParkingScreenStyles.spotModalValue}>
+                            {selectedSpot.spotId}
+                          </Text>
+                        </View>
+                      )}
+                      
+                      {bookingData?.parkingArea?.name && (
+                        <View style={activeParkingScreenStyles.spotModalRow}>
+                          <Text style={activeParkingScreenStyles.spotModalLabel}>Parking Area:</Text>
+                          <Text style={activeParkingScreenStyles.spotModalValue}>
+                            {bookingData.parkingArea.name}
+                          </Text>
+                        </View>
+                      )}
+                      
+                      {layoutId && (
+                        <View style={activeParkingScreenStyles.spotModalRow}>
+                          <Text style={activeParkingScreenStyles.spotModalLabel}>Layout ID:</Text>
+                          <Text style={activeParkingScreenStyles.spotModalValue}>
+                            {layoutId}
+                          </Text>
+                        </View>
+                      )}
+                      
+                      {selectedSpot.status && selectedSpot.status.trim() && (
+                        <View style={activeParkingScreenStyles.spotModalRow}>
+                          <Text style={activeParkingScreenStyles.spotModalLabel}>Status:</Text>
+                          <Text style={[
+                            activeParkingScreenStyles.spotModalValue,
+                            {
+                              color: selectedSpot.status === 'available' ? '#34C759' :
+                                     selectedSpot.status === 'occupied' ? '#FF3B30' :
+                                     selectedSpot.status === 'reserved' ? '#FFCC00' : '#666'
+                            }
+                          ]}>
+                            {selectedSpot.status.charAt(0).toUpperCase() + selectedSpot.status.slice(1)}
+                          </Text>
+                        </View>
+                      )}
+                      
+                      {selectedSpot.isCurrentSpot && (
+                        <View style={activeParkingScreenStyles.spotModalRow}>
+                          <Text style={[activeParkingScreenStyles.spotModalValue, { color: '#8A0000', fontWeight: 'bold' }]}>
+                            ✓ This is your reserved parking spot
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  )}
+
+                  <TouchableOpacity
+                    style={activeParkingScreenStyles.spotModalCloseButton}
+                    onPress={() => setShowSpotModal(false)}
+                  >
+                    <Text style={activeParkingScreenStyles.spotModalCloseText}>Close</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+            </View>
+          </View>
+        </Modal>
+
+        {/* Parking End Details Modal */}
+        <Modal
+          visible={showParkingEndModal}
+          transparent={true}
+          animationType="fade"
+          onRequestClose={handleParkingEndModalClose}
+        >
+          <View style={activeParkingScreenStyles.modalOverlay}>
+            <View style={activeParkingScreenStyles.parkingEndModalContainer}>
+              <Text style={activeParkingScreenStyles.parkingEndModalTitle}>Parking Session Ended</Text>
+              
+              {parkingEndDetails && (
+                <View style={activeParkingScreenStyles.parkingEndDetailsContainer}>
+                  <View style={activeParkingScreenStyles.parkingEndDetailRow}>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailLabel}>Duration:</Text>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailValue}>
+                      {formatDuration(parkingEndDetails.durationMinutes)}
+                    </Text>
+                  </View>
+                  
+                  <View style={activeParkingScreenStyles.parkingEndDetailRow}>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailLabel}>Hours Deducted:</Text>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailValue}>
+                      {formatHoursToHHMM(parkingEndDetails.chargeHours)} hr{parkingEndDetails.chargeHours >= 1 ? 's' : ''}
+                    </Text>
+                  </View>
+                  
+                  <View style={activeParkingScreenStyles.parkingEndDetailRow}>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailLabel}>Remaining Balance:</Text>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailValue}>
+                      {formatHoursToHHMM(parkingEndDetails.balanceHours)} hr{parkingEndDetails.balanceHours >= 1 ? 's' : ''}
+                    </Text>
+                  </View>
+                  
+                  {parkingEndDetails.hasPenalty && parkingEndDetails.penaltyHours > 0 && (
+                    <View style={[activeParkingScreenStyles.parkingEndDetailRow, { 
+                      backgroundColor: 'rgba(255, 193, 7, 0.1)', 
+                      padding: 12, 
+                      borderRadius: 8, 
+                      marginTop: 8,
+                      borderLeftWidth: 4,
+                      borderLeftColor: '#FFC107'
+                    }]}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={[activeParkingScreenStyles.parkingEndDetailLabel, { 
+                          color: '#FF9800', 
+                          fontWeight: 'bold',
+                          marginBottom: 4 
+                        }]}>
+                          ⚠️ Penalty Notice
+                        </Text>
+                        <Text style={[activeParkingScreenStyles.parkingEndDetailValue, { 
+                          color: '#F57C00',
+                          fontSize: getResponsiveFontSize(12)
+                        }]}>
+                          You exceeded your balance by {formatHoursToHHMM(parkingEndDetails.penaltyHours)} hr. This penalty will be deducted from your next subscription plan.
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+                  
+                  <View style={activeParkingScreenStyles.parkingEndDetailRow}>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailLabel}>Parking Area:</Text>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailValue}>
+                      {parkingEndDetails.areaName}
+                    </Text>
+                  </View>
+                  
+                  <View style={activeParkingScreenStyles.parkingEndDetailRow}>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailLabel}>Spot Number:</Text>
+                    <Text style={activeParkingScreenStyles.parkingEndDetailValue}>
+                      {parkingEndDetails.spotNumber}
+                    </Text>
+                  </View>
+                </View>
+              )}
+              
+              <TouchableOpacity 
+                style={activeParkingScreenStyles.parkingEndModalButton} 
+                onPress={handleParkingEndModalClose}
+              >
+                <Text style={activeParkingScreenStyles.parkingEndModalButtonText}>OK</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+        </View>
+    </View>
+  );
+};
+
+export default ActiveParkingScreen;
